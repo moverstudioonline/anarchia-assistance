@@ -20,7 +20,8 @@
       if (/мин\.?\s*$/i.test(before) || /min\.?\s*€?\s*$/i.test(before)
           || /^\s*€?\s*(?:мин|min)\.?/i.test(after)) kind = 'min';
       else if (/^\s*€?\s*\/(км|km)/i.test(after)) kind = 'perKm';
-      else if (/^\s*%/.test(after)) kind = 'percent';
+      else if (/^\s*%/.test(after) || /%\s*$/.test(before)
+          || /^\s*процент/i.test(after)) kind = 'percent';
       out.push({ value: parseFloat(m[0].replace(',', '.')), kind: kind });
     }
     return out;
@@ -35,6 +36,9 @@
     var v = String(value || '').trim();
     if (!v || v.length > 40 || /[\r\n]/.test(v)) return null;
     if (/(лв\.?|BGN|лев)/i.test(v)) return null;
+    // Стотинки и долари не се превръщат мълчаливо в евро.
+    if (/(стотинк|ст\.)/i.test(v)) return null;
+    if (/(\$|USD|долар)/i.test(v)) return null;
     if (/\d\.\d{3}(?!\d)/.test(v)) return null;
     if (/\d\s+\d/.test(v)) return null;
     if (/\d[.,]\d+[.,]/.test(v) || /\d\s*[-–—]\s*\d/.test(v)) return null;
@@ -43,6 +47,14 @@
     var isBand = /^(price_p2000|price_p2500|price_p3000|price_pover)$/.test(key);
     var isMixed = /^(price_jump|price_fuel|price_tire)$/.test(key);
     var hasMin = /(?:мин|min)\.?/i.test(v);
+    // Единицата не се сменя мълчаливо и през споделените цени:
+    // процент в поле за сума и евро/€/км в нощния процент се пропускат.
+    var hasPercent = numbers.some(function (n) { return n.kind === 'percent'; })
+      || /%|процент/i.test(v);
+    var hasPerKm = /\/\s*(?:км|km)/i.test(v);
+    if (key === 'price_night' && (/€|\bEUR\b/i.test(v) || hasPerKm)) return null;
+    if (key !== 'price_night' && hasPercent) return null;
+    if (!isBand && !isMixed && key !== 'price_night' && hasPerKm) return null;
     var canonical = numbers;
     if (isBand) {
       if (numbers.length === 1) {
@@ -271,9 +283,16 @@
       var minVal = minItem2 ? minItem2.value : parseFloat(el.dataset.faqMin) || 0;
       var km = parseFloat(el.dataset.faqKm) || 0;
       if (!km || !(rateItem.value > 0)) return;
-      var total = Math.max(km * 2 * rateItem.value, minVal);
+      var computed = km * 2 * rateItem.value;
+      // Минимум над сметката се пише отделно, формулата остава вярна.
+      var minWording = {
+        bg: ', минимумът е ', en: ', the minimum is ',
+        ro: ', minimul este ', tr: ', minimum '
+      }[lang] || ', минимумът е ';
       el.textContent = km + ' × 2 × ' + formatNumber(rateItem.value, '1,50') + ' € = '
-        + formatNumber(total, total % 1 ? '1,50' : '70') + ' €';
+        + formatNumber(computed, computed % 1 ? '1,50' : '70') + ' €'
+        + (minVal > computed
+          ? minWording + formatNumber(minVal, minVal % 1 ? '1,50' : '70') + ' €' : '');
     });
     document.querySelectorAll('[data-faq-min]:not([data-faq-example])').forEach(function (el) {
       var nums = clean[el.dataset.faqMin];

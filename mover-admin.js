@@ -76,6 +76,9 @@ function moverPriceError(key, value, oldValue) {
     if (v.length > 40) return 'Цената е твърде дълга. Напиши я кратко, например „1,50 €/км“.';
     if (/\p{Extended_Pictographic}/u.test(v)) return 'Цената не може да съдържа емоджи. Напиши я с числа, например „1,50 €/км“.';
     if (/(лв\.?|BGN|лев)/i.test(v)) return 'Цените са в евро. Напиши сумата в евро, например 1,50 €/км.';
+    // Стотинки не се превръщат мълчаливо в евро: „150 стотинки“ не е 150 €.
+    if (/(стотинк|ст\.)/i.test(v)) return 'Пиши цената в евро, например 1,50 €.';
+    if (/(\$|USD|долар)/i.test(v)) return 'Цените са в евро, например 1,50 €/км.';
     // 1.500 в България се чете и като хиляда и петстотин, и като 1,50 —
     // двусмисленото се отказва, десетичният знак е запетая.
     if (/\d\.\d{3}(?!\d)/.test(v)) return 'Използвай запетая за десетичните знаци, например 1,50.';
@@ -107,6 +110,24 @@ function moverPriceError(key, value, oldValue) {
     const hasPerKmMarker = /\/\s*(?:км|km)/i.test(v);
     const oldHasMinMarker = /(?:мин|min)\.?/i.test(String(oldValue || ''));
     const oldHasPerKmMarker = /\/\s*(?:км|km)/i.test(String(oldValue || ''));
+    // Единицата не се сменя мълчаливо: процент в поле за сума не става
+    // сума, а евро/€/км в полето за нощен процент не става процент.
+    const hasPercentMarker = numbers.some(n => n.kind === 'percent')
+        || /%|процент/i.test(v);
+    const hasEuroMarker = /€|\bEUR\b/i.test(v);
+    const isMixed = /^(price_jump|price_fuel|price_tire)$/.test(key);
+    if (key === 'price_night' && (hasEuroMarker || hasPerKmMarker)) {
+        return 'Това поле е за процент, например +30%.';
+    }
+    if (key !== 'price_night' && /^price_[a-z0-9_]+$/.test(key) && hasPercentMarker) {
+        return isBand
+            ? 'Това поле е за цената на километър, например 1,50 €/км.'
+            : 'Това поле е за сума в евро, например 25 €.';
+    }
+    if (!isBand && !isMixed && key !== 'price_night'
+            && /^price_[a-z0-9_]+$/.test(key) && hasPerKmMarker) {
+        return 'Това поле е за сума в евро, например 25 €.';
+    }
     if (isBand && hasMinMarker && numbers.length === 1) {
         return 'Това поле е за цената на километър, например 1,50 €/км.';
     }
@@ -155,7 +176,8 @@ function moverPriceNumbers(text) {
         let kind = 'fixed';
         if (/мин\.?\s*$/i.test(before) || /^\s*€?\s*(?:мин|min)\.?/i.test(after)) kind = 'min';
         else if (/^\s*€?\s*\/(км|km)/i.test(after)) kind = 'perKm';
-        else if (/^\s*%/.test(after)) kind = 'percent';
+        else if (/^\s*%/.test(after) || /%\s*$/.test(before)
+            || /^\s*процент/i.test(after)) kind = 'percent';
         out.push({ value: parseFloat(m[0].replace(',', '.')), kind });
     }
     return out;
@@ -376,9 +398,13 @@ function moverSyncFaqPrices(key, text) {
         const min = minItem ? minItem.value : parseFloat(el.dataset.faqMin) || 0;
         const km = parseFloat(el.dataset.faqKm) || 0;
         if (!km || !(rate > 0)) return;
-        const total = Math.max(km * 2 * rate, min);
+        const computed = km * 2 * rate;
+        // Когато минимумът е над сметката, формулата показва вярната
+        // сметка и отделно минимума — не „25 × 2 × 1,50 € = 80 €“.
         el.textContent = km + ' × 2 × ' + fmt(rate, 2) + ' € = '
-            + fmt(total, total % 1 ? 2 : 0) + ' €';
+            + fmt(computed, computed % 1 ? 2 : 0) + ' €'
+            + (min > computed
+                ? ', минимумът е ' + fmt(min, min % 1 ? 2 : 0) + ' €' : '');
     });
     const minItem = numbers.find(n => n.kind === 'min');
     if (minItem) {
