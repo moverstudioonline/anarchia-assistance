@@ -1,0 +1,27 @@
+name: Unpack round 8 (temporary)
+on:
+  push:
+    paths:
+      - ".github/workflows/unpack-round8.yml"
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack site zip to repo root and clean up
+        run: |
+          set -e
+          unzip -o anarchia-site.zip
+          test -f anarchia-site/index.html
+          test -f anarchia-site/.htaccess
+          cp -a anarchia-site/. ./
+          rm -rf anarchia-site anarchia-site.zip .github/workflows/unpack-round8.yml
+          rmdir .github/workflows .github 2>/dev/null || true
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Round 8: demo off on client site, Esc closes modal"
+          git push
