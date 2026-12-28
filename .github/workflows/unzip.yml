@@ -1,0 +1,36 @@
+name: Unpack site
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack and commit
+        run: |
+          if [ ! -f anarchia-site.zip ]; then echo "no zip"; exit 0; fi
+          rm -rf /tmp/unpacked && mkdir -p /tmp/unpacked
+          unzip -o anarchia-site.zip -d /tmp/unpacked
+          SRC=/tmp/unpacked
+          if [ -d /tmp/unpacked/anarchia-site ]; then SRC=/tmp/unpacked/anarchia-site; fi
+          test -f "$SRC/index.html"
+          test -f "$SRC/.htaccess"
+          test -f "$SRC/404.html"
+          ls "$SRC"/content/*.json
+          find . -mindepth 1 -maxdepth 1 ! -name .git ! -name .github ! -name anarchia-site.zip -exec rm -rf {} +
+          cp -a "$SRC"/. ./
+          rm -f anarchia-site.zip
+          rm -rf .github/workflows/unzip.yml
+          ls -a
+          ls *.html | wc -l
+          ls content/
+          ls images/ | grep -E "hero|logo"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git status --short
+          git commit -m "Audit fixes P1-P3"
+          git push origin HEAD:main
