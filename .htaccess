@@ -44,8 +44,12 @@ ErrorDocument 404 /404.html
 </IfModule>
 
 # Панелът: config и setup никога не се сервират публично.
-<FilesMatch "(^config\.php$|^setup\.php$)">
+# Също: чеклистът за хостинга, бекъпи и архиви не са за посетители.
+<FilesMatch "(^config\.php$|^setup\.php$|^HOSTING-CHECKLIST\.md$|\.bak(\.|$)|\.(zip|tar|gz|sql)$)">
     Require all denied
 </FilesMatch>
+
+# Git метаданните никога не се сервират.
+RewriteRule ^\.git(/|$) - [F,L]
 
 Options -Indexes

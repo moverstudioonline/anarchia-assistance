@@ -40,6 +40,70 @@ function moverPageName() {
 let moverSharedPricesEnabled = false;
 const MOVER_SHARED_KEY = /^(phone|price_[a-z0-9_]+)$/;
 
+// ---------- Валидация на телефон и цени ----------
+// Едни и същи правила при редакция в панела, при запис и при четене на
+// споделените цени: грешна стойност никога не стига до посетителя.
+function moverPhoneError(value) {
+    const v = String(value || '').trim();
+    if (!v) return 'Телефонът не може да е празен.';
+    if (/[A-Za-zА-Яа-яЁё]/.test(v)) return 'Телефонът може да съдържа само цифри, интервали и +.';
+    if (/[^\d+\s\-()]/.test(v)) return 'Телефонът може да съдържа само цифри, интервали и +.';
+    const compact = v.replace(/[\s\-()]/g, '');
+    if ((compact.startsWith('+') && !compact.startsWith('+359'))
+            || (compact.startsWith('00') && !compact.startsWith('00359'))) {
+        return 'Въведи български номер, например 0882 59 51 35.';
+    }
+    if (!moverNormalizePhone(v)) return 'Телефонът изглежда непълен. Провери номера.';
+    return '';
+}
+
+// Връща съобщение за грешка или '' ако цената е наред. oldValue пази
+// обратната съвместимост: поле, което и досега е било само текст
+// (без число), може да остане текст.
+function moverPriceError(key, value, oldValue) {
+    const v = String(value || '').trim();
+    if (!v) return 'Цената не може да е празна.';
+    if (/[\r\n]/.test(v)) return 'Цената се пише на един ред, например „1,50 €/км“.';
+    if (v.length > 40) return 'Цената е твърде дълга. Напиши я кратко, например „1,50 €/км“.';
+    if (/\p{Extended_Pictographic}/u.test(v)) return 'Цената не може да съдържа емоджи. Напиши я с числа, например „1,50 €/км“.';
+    if (/(лв\.?|BGN|лев)/i.test(v)) return 'Цените са в евро. Напиши сумата в евро, например 1,50 €/км.';
+    // 1.500 в България се чете и като хиляда и петстотин, и като 1,50 —
+    // двусмисленото се отказва, десетичният знак е запетая.
+    if (/\d\.\d{3}(?!\d)/.test(v)) return 'Използвай запетая за десетичните знаци, например 1,50.';
+    const numbers = moverPriceNumbers(v);
+    const oldNum = moverParseNumber(oldValue);
+    if (!numbers.length) {
+        return Number.isFinite(oldNum) ? 'Цената трябва да съдържа число, например „1,50 €/км“.' : '';
+    }
+    for (const item of numbers) {
+        if (!(item.value > 0)) return 'Цената трябва да е по-голяма от нула.';
+        if (item.kind === 'perKm' && item.value > 20) return 'Цената е твърде голяма. Максимумът е 20 €/км.';
+        if (item.kind === 'min' && item.value > 2000) return 'Минимумът е твърде голям. Максимумът е 2000 €.';
+        if (item.kind === 'percent' && item.value > 200) return 'Надценката е твърде голяма. Максимумът е 200%.';
+        if (item.kind === 'fixed' && item.value > 5000) return 'Цената е твърде голяма. Максимумът е 5000 €.';
+    }
+    return '';
+}
+
+// Числата в цената с вида им според контекста: „1,50 €/км мин. 80 €“
+// дава perKm 1,50 и min 80; „30 € + 1,50 €/км“ дава fixed 30 и perKm 1,50.
+function moverPriceNumbers(text) {
+    const out = [];
+    const re = /-?\d+(?:[.,]\d+)?/g;
+    let m;
+    const v = String(text || '');
+    while ((m = re.exec(v)) !== null) {
+        const before = v.slice(Math.max(0, m.index - 8), m.index);
+        const after = v.slice(m.index + m[0].length, m.index + m[0].length + 10);
+        let kind = 'fixed';
+        if (/мин\.?\s*$/i.test(before)) kind = 'min';
+        else if (/^\s*€?\s*\/(км|km)/i.test(after)) kind = 'perKm';
+        else if (/^\s*%/.test(after)) kind = 'percent';
+        out.push({ value: parseFloat(m[0].replace(',', '.')), kind });
+    }
+    return out;
+}
+
 function moverValidSharedFields(fields) {
     const clean = {};
     if (!fields || typeof fields !== 'object') return clean;
@@ -47,9 +111,8 @@ function moverValidSharedFields(fields) {
         if (!MOVER_SHARED_KEY.test(key) || typeof value !== 'string') return;
         const v = value.trim();
         if (!v || v.length > 40) return;
-        if (key === 'phone') { if (moverNormalizePhone(v)) clean[key] = v; return; }
-        const num = moverParseNumber(v);
-        if (Number.isFinite(num) && num >= 0) clean[key] = v;
+        if (key === 'phone') { if (!moverPhoneError(v)) clean[key] = v; return; }
+        if (!moverPriceError(key, v, '1 €')) clean[key] = v;
     });
     return clean;
 }
@@ -88,12 +151,54 @@ async function loadContent() {
     await loadSharedPrices();
 }
 
+// Потребителски текст никога не влиза като суров HTML: полетата се
+// прилагат с textContent, а богатият текст (hero, секции) минава през
+// този чистач — остават само безопасни тагове без атрибути, линковете
+// само с http/https/tel/mailto/котва. img onerror, script и подобни
+// се превръщат в обикновен текст или изчезват.
+function moverSanitizeHtml(html) {
+    const allowed = new Set(['P', 'BR', 'STRONG', 'B', 'EM', 'I', 'SPAN', 'UL', 'OL', 'LI', 'A']);
+    const tpl = document.createElement('template');
+    tpl.innerHTML = String(html || '');
+    const walk = (node) => {
+        Array.from(node.childNodes).forEach(child => {
+            if (child.nodeType === Node.TEXT_NODE) return;
+            if (child.nodeType !== Node.ELEMENT_NODE) { child.remove(); return; }
+            if (child.tagName === 'SCRIPT' || child.tagName === 'STYLE'
+                    || child.tagName === 'IFRAME' || child.tagName === 'OBJECT'
+                    || child.tagName === 'EMBED' || child.tagName === 'FORM') {
+                child.remove();
+                return;
+            }
+            walk(child);
+            if (!allowed.has(child.tagName)) {
+                child.replaceWith(document.createTextNode(child.textContent));
+                return;
+            }
+            Array.from(child.attributes).forEach(attr => {
+                if (child.tagName === 'A' && attr.name === 'href'
+                        && /^(https?:|tel:|mailto:|#|\/)/i.test(attr.value.trim())) return;
+                child.removeAttribute(attr.name);
+            });
+        });
+    };
+    walk(tpl.content);
+    const holder = document.createElement('div');
+    holder.appendChild(tpl.content.cloneNode(true));
+    return holder.innerHTML;
+}
+
+function moverSafeImageSrc(src) {
+    const v = String(src || '').trim();
+    return /^(https?:\/\/|data:image\/|\/|\.\/|assets\/|images\/|[a-z0-9_-]+\/)/i.test(v) ? v : '';
+}
+
 function renderHero(hero) {
     if (!hero) return;
     const titleEl = document.querySelector('#hero-title') || document.querySelector('.hero h1') || document.querySelector('.hero-section h1');
     const subtitleEl = document.querySelector('#hero-subtitle') || document.querySelector('.hero p') || document.querySelector('.hero-section p');
-    if (titleEl && hero.title) titleEl.innerHTML = hero.title;
-    if (subtitleEl && hero.subtitle) subtitleEl.innerHTML = hero.subtitle;
+    if (titleEl && hero.title) titleEl.innerHTML = moverSanitizeHtml(hero.title);
+    if (subtitleEl && hero.subtitle) subtitleEl.innerHTML = moverSanitizeHtml(hero.subtitle);
 }
 
 // Маркирани полета: елементи с data-mover-field="ключ" в HTML-а.
@@ -118,11 +223,18 @@ function renderFields(fields) {
 // и скоби; 00359... и 359... стават +359..., водеща 0 става +359.
 // Връща '' при твърде къс номер.
 function moverNormalizePhone(text) {
-    let d = String(text || '').replace(/[^\d+]/g, '');
+    const raw = String(text || '').trim();
+    // Букви или чужд код не се „поправят“ мълчаливо — номерът е невалиден.
+    if (/[A-Za-zА-Яа-яЁё]/.test(raw)) return '';
+    let d = raw.replace(/[\s\-()]/g, '');
+    if (/[^\d+]/.test(d) || d.indexOf('+', 1) !== -1) return '';
     if (d.startsWith('00359')) d = '+359' + d.slice(5);
+    else if (d.startsWith('+359')) { /* вече е в международен вид */ }
     else if (d.startsWith('359') && d.length >= 11) d = '+' + d;
     else if (d.startsWith('0')) d = '+359' + d.slice(1);
-    if (d.replace(/\D/g, '').length < 6) return '';
+    else return '';
+    // Български номер: +359 и 8–9 цифри (мобилен или стационарен).
+    if (!/^\+359\d{8,9}$/.test(d)) return '';
     return d;
 }
 
@@ -151,7 +263,7 @@ function moverSyncFieldSideEffects(key, value) {
     }[key];
     if (bandIndex === undefined && !extraKey) return;
     const num = moverParseNumber(text);
-    if (!Number.isFinite(num) || num < 0) return;
+    if (!Number.isFinite(num) || num <= 0) return;
     const fmtRate = num.toFixed(2).replace('.', ',');
     const fmtInt = Number.isInteger(num) ? String(num) : fmtRate;
     if (bandIndex !== undefined) {
@@ -230,12 +342,12 @@ function buildSection(section) {
     if (h2 && section.title) h2.textContent = section.title;
 
     const contentEl = sectionEl.querySelector('.content-container');
-    if (contentEl && section.content) contentEl.innerHTML = section.content;
+    if (contentEl && section.content) contentEl.innerHTML = moverSanitizeHtml(section.content);
 
     if (type === 'image' || type === 'image-text') {
         const img = sectionEl.querySelector('img');
         if (img && section.image) {
-            img.src = section.image;
+            img.src = moverSafeImageSrc(section.image);
             sectionEl.querySelector('.img-upload')?.classList.add('has-image');
         }
     }
@@ -257,7 +369,7 @@ function buildSection(section) {
         const btn = sectionEl.querySelector('.cta-button');
         if (btn && section.button) {
             btn.textContent = section.button.text || btn.textContent;
-            if (section.button.href) btn.href = section.button.href;
+            if (section.button.href && /^(https?:|tel:|mailto:|#|\/)/i.test(section.button.href.trim())) btn.href = section.button.href;
         }
     }
 
@@ -269,7 +381,7 @@ function galleryItem(src) {
     div.className = 'img-upload' + (src ? ' has-image' : '');
     div.onclick = () => moverTriggerImageUpload(div);
     const img = document.createElement('img');
-    img.src = src || '/assets/placeholder.webp';
+    img.src = moverSafeImageSrc(src) || '/assets/placeholder.webp';
     img.alt = src ? '' : 'Кликни за качване';
     img.loading = 'lazy';
     const input = document.createElement('input');
@@ -749,6 +861,13 @@ function openFieldModal(button) {
         </div>`;
     document.body.appendChild(modal);
     const input = document.getElementById('mover-edit-input');
+    input.addEventListener('paste', (event) => {
+        const text = event.clipboardData?.getData('text') || '';
+        if (/[\r\n]/.test(text)) {
+            event.preventDefault();
+            showToast('Полето се пише на един ред.', 'error');
+        }
+    });
     input.value = element.textContent.replace('✏️', '').trim();
     input.focus();
     input.select();
@@ -761,6 +880,12 @@ function saveFieldEdit() {
     const key = element.dataset.moverField || '';
     const value = input.value.trim();
     const oldValue = element.textContent.replace('✏️', '').trim();
+    // Еднолентово поле: нов ред не се приема (иначе се слепва с текста).
+    if (/[\r\n]/.test(input.value)) {
+        showToast('Полето се пише на един ред.', 'error');
+        input.focus();
+        return;
+    }
     // Празен телефон или цена не се приема — иначе сайтът остава без
     // номер за обаждане или с празна цена.
     if ((key === 'phone' || key.startsWith('price_')) && !value) {
@@ -770,31 +895,15 @@ function saveFieldEdit() {
         input.focus();
         return;
     }
-    if (key === 'phone' && !moverNormalizePhone(value)) {
-        showToast('Телефонът изглежда непълен. Провери номера.', 'error');
-        input.focus();
-        return;
+    if (key === 'phone') {
+        const phoneError = moverPhoneError(value);
+        if (phoneError) { showToast(phoneError, 'error'); input.focus(); return; }
     }
     if (key.startsWith('price_')) {
-        if (value.length > 40) {
-            showToast('Цената е твърде дълга. Напиши я кратко, например „1,50 €/км“.', 'error');
-            input.focus();
-            return;
-        }
-        if (/\p{Extended_Pictographic}/u.test(value)) {
-            showToast('Цената не може да съдържа емоджи. Напиши я с числа, например „1,50 €/км“.', 'error');
-            input.focus();
-            return;
-        }
-        // Цена без число („безплатно“) би се разминала с калкулатора.
-        // Полета, които и досега са били само текст, не се пипат.
+        const priceError = moverPriceError(key, value, oldValue);
+        if (priceError) { showToast(priceError, 'error'); input.focus(); return; }
         const newNum = moverParseNumber(value);
         const oldNum = moverParseNumber(oldValue);
-        if (Number.isFinite(oldNum) && (!Number.isFinite(newNum) || newNum < 0)) {
-            showToast('Цената трябва да съдържа число, например „1,50 €/км“.', 'error');
-            input.focus();
-            return;
-        }
         // Голяма промяна (>50%) иска потвърждение — защита от грешка при писане.
         if (Number.isFinite(oldNum) && oldNum > 0 && Number.isFinite(newNum)
                 && Math.abs(newNum - oldNum) / oldNum > 0.5) {
@@ -888,14 +997,21 @@ function openEditModal(button) {
         </div>`;
     document.body.appendChild(modal);
     const textarea = document.getElementById('mover-edit-textarea');
-    textarea.value = element.innerHTML;
+    // Футър и заглавия се редактират като чист текст; само секционното
+    // съдържание пази богатия текст и минава през чистача при запис.
+    textarea.value = element.classList.contains('content-container')
+        ? element.innerHTML : element.textContent.trim();
     textarea.focus();
 }
 
 function saveModalEdit() {
     const textarea = document.getElementById('mover-edit-textarea');
     if (currentEditingElement && textarea) {
-        currentEditingElement.innerHTML = textarea.value;
+        if (currentEditingElement.classList.contains('content-container')) {
+            currentEditingElement.innerHTML = moverSanitizeHtml(textarea.value);
+        } else {
+            currentEditingElement.textContent = textarea.value.trim();
+        }
         showToast('Текстът е обновен. Натисни „Запази всичко“.', 'info');
     }
     closeModal();
@@ -1030,7 +1146,7 @@ function collectAllContent() {
         const h2 = section.querySelector(':scope > h2, :scope .mover-editable-wrapper h2');
         if (h2) base.title = h2.textContent.trim();
         const contentEl = section.querySelector('.content-container');
-        if (contentEl) base.content = contentEl.innerHTML.trim();
+        if (contentEl) base.content = moverSanitizeHtml(contentEl.innerHTML.trim());
 
         if (type === 'image' || type === 'image-text') {
             const img = section.querySelector('img');
@@ -1072,8 +1188,8 @@ function collectAllContent() {
     return {
         fields,
         hero: {
-            title: document.querySelector('#hero-title')?.innerHTML || document.querySelector('.hero h1')?.innerHTML || document.querySelector('.hero-section h1')?.innerHTML || '',
-            subtitle: document.querySelector('#hero-subtitle')?.innerHTML || document.querySelector('.hero p')?.innerHTML || document.querySelector('.hero-section p')?.innerHTML || ''
+            title: moverSanitizeHtml(document.querySelector('#hero-title')?.innerHTML || document.querySelector('.hero h1')?.innerHTML || document.querySelector('.hero-section h1')?.innerHTML || ''),
+            subtitle: moverSanitizeHtml(document.querySelector('#hero-subtitle')?.innerHTML || document.querySelector('.hero p')?.innerHTML || document.querySelector('.hero-section p')?.innerHTML || '')
         },
         sections,
         footer: { text: document.querySelector('footer p')?.textContent.trim() || '' }
@@ -1194,25 +1310,21 @@ async function restorePrevious() {
 }
 
 async function saveAllContent() {
-    // Защита и при запис: празен телефон и цена без число не се записват никога.
+    // Защита и при запис: същите правила като при редакция на поле.
     const phoneEl = document.querySelector('[data-mover-field="phone"]');
-    if (phoneEl && !moverNormalizePhone(phoneEl.textContent.replace('✏️', '').trim())) {
-        showToast('Телефонът е празен или непълен — попълни го преди запис.', 'error');
-        return;
+    if (phoneEl) {
+        const phoneError = moverPhoneError(phoneEl.textContent.replace('✏️', '').trim());
+        if (phoneError) { showToast(phoneError, 'error'); return; }
     }
-    const syncKeys = ['price_p2000','price_p2500','price_p3000','price_pover',
-        'price_ditch','price_flipditch','price_fliproad','price_load',
-        'price_crane2','price_craneover','price_hook','price_dollies','price_night'];
     let badPrice = null;
     document.querySelectorAll('[data-mover-field^="price_"]').forEach(el => {
         const v = el.textContent.replace('✏️', '').trim();
-        const num = moverParseNumber(v);
-        if (!v || v.length > 40) badPrice = v;
-        else if (syncKeys.includes(el.dataset.moverField)
-                && (!Number.isFinite(num) || num < 0)) badPrice = v;
+        // oldValue '' = текстова цена без число от стар сайт не блокира записа;
+        // твърдите правила (0, таван, лева, 1.500) пак важат.
+        if (moverPriceError(el.dataset.moverField, v, '')) badPrice = v;
     });
     if (badPrice !== null) {
-        showToast('Има цена без число („' + badPrice + '“) — поправи я преди запис.', 'error');
+        showToast('Има невалидна цена („' + badPrice + '“) — поправи я преди запис.', 'error');
         return;
     }
     if (isDemoMode) {
@@ -1435,7 +1547,13 @@ document.addEventListener('DOMContentLoaded', async () => {
 // Ако #admin се добави след зареждането (без рефреш), пак искаме парола.
 // #admin-demo след зареждане презарежда страницата в пробен режим.
 window.addEventListener('hashchange', () => {
+    // Смяна на режима след зареждане: презареждането дава чисто състояние
+    // (демо -> #admin показва входа с парола, #admin -> демо влиза в проба).
     if (window.location.hash === '#admin-demo' && !isDemoMode) {
+        window.location.reload();
+        return;
+    }
+    if (window.location.hash === '#admin' && isDemoMode) {
         window.location.reload();
         return;
     }
