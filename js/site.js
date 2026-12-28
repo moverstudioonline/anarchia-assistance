@@ -3,16 +3,55 @@
   document.querySelectorAll('[data-calc]').forEach(function(box){
     var w=box.querySelector('[data-calc-weight]'),km=box.querySelector('[data-calc-km]'),
         night=box.querySelector('[data-calc-night]'),sum=box.querySelector('[data-calc-sum]'),
-        f=box.querySelector('[data-calc-formula]'),locale=box.dataset.locale||'bg-BG';
-    function fmt(n,d){return n.toLocaleString(locale,{minimumFractionDigits:d||0,maximumFractionDigits:d||0});}
+        list=box.querySelector('[data-calc-breakdown]'),
+        extras=box.querySelectorAll('[data-calc-extra]'),
+        cranes=box.querySelectorAll('[data-calc-crane]'),
+        dolliesCheck=box.querySelector('[data-calc-dollies-check]'),
+        dolliesQty=box.querySelector('[data-calc-dollies-qty]'),
+        locale=box.dataset.locale||'bg-BG',
+        lblBase=box.dataset.labelBase||'Репатриране',lblDollies=box.dataset.labelDollies||'Помощни колички',
+        lblNight=box.dataset.labelNight||'Нощна тарифа +30%',lblMin=box.dataset.labelMin||'мин.',lblKm=box.dataset.labelKm||'км';
+    if(!w||!km||!sum)return;
+    function fmt(n){var r=Math.round(n*100)/100;return r.toLocaleString(locale,{minimumFractionDigits:r%1?2:0,maximumFractionDigits:r%1?2:0})+' €';}
     function calc(){
       var opt=w.options[w.selectedIndex],rate=parseFloat(opt.dataset.rate),min=parseFloat(opt.dataset.min),
-          d=Math.max(0,parseFloat(km.value)||0),mult=night.checked?1.3:1;
-      var total=Math.max(d*2*rate,min)*mult;
-      sum.textContent=fmt(Math.round(total*100)/100,total%1?2:0)+' €';
-      f.textContent=d+' km × 2 × '+fmt(rate,2)+' €/km'+(d*2*rate<min?' · min '+fmt(min)+' €':'')+(night.checked?' · +30%':'');
+          d=Math.max(0,parseFloat(km.value)||0);
+      var base=Math.max(d*2*rate,min);
+      var rows=[[lblBase+': '+d+' '+lblKm+' × 2 × '+rate.toLocaleString(locale,{minimumFractionDigits:2,maximumFractionDigits:2})+' €/'+lblKm+(d*2*rate<min?' ('+lblMin+' '+fmt(min)+')':''),base]];
+      var total=base;
+      extras.forEach(function(cb){
+        if(cb.checked){var p=parseFloat(cb.dataset.price)||0;total+=p;rows.push([cb.dataset.label,p]);}
+      });
+      cranes.forEach(function(r){
+        if(r.checked){var p=parseFloat(r.dataset.price)||0;if(p>0){total+=p;rows.push([r.dataset.label,p]);}}
+      });
+      if(dolliesCheck&&dolliesCheck.checked){
+        var q=Math.min(4,Math.max(1,parseInt(dolliesQty.value,10)||1));
+        total+=30*q;rows.push([lblDollies+' × '+q,30*q]);
+      }
+      if(night&&night.checked){
+        var surcharge=total*0.3;total+=surcharge;
+        rows.push([lblNight,surcharge]);
+      }
+      sum.textContent=fmt(total);
+      if(list){
+        list.innerHTML='';
+        rows.forEach(function(row){
+          var li=document.createElement('li');
+          var a=document.createElement('span');a.textContent=row[0];
+          var b=document.createElement('span');b.textContent=fmt(row[1]);
+          li.appendChild(a);li.appendChild(b);list.appendChild(li);
+        });
+      }
     }
-    [w,km,night].forEach(function(el){el.addEventListener('input',calc);el.addEventListener('change',calc);});
+    [w,km,night].forEach(function(el){if(el){el.addEventListener('input',calc);el.addEventListener('change',calc);}});
+    extras.forEach(function(cb){cb.addEventListener('change',calc);});
+    cranes.forEach(function(r){r.addEventListener('change',calc);});
+    if(dolliesCheck&&dolliesQty){
+      dolliesCheck.addEventListener('change',function(){dolliesQty.disabled=!dolliesCheck.checked;calc();});
+      dolliesQty.addEventListener('input',calc);
+      dolliesQty.addEventListener('change',calc);
+    }
     calc();
   });
   document.querySelectorAll('[data-send-location]').forEach(function(btn){
