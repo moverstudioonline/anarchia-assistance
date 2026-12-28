@@ -606,6 +606,6 @@ body.mover-edit-active .nav { top: 40px; }
   }
   #mover-admin-controls button { padding: 10px 12px; font-size: 14px; }
   #mover-global-save { bottom: 12px; right: 10px; }
-  #mover-demo-banner { bottom: 76px; font-size: 13px; }
+  #mover-demo-banner { bottom: 150px; font-size: 13px; }
   .mover-toast { top: 48px; right: 10px; left: 10px; }
 }

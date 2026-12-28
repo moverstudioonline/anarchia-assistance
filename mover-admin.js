@@ -31,18 +31,61 @@ function moverPageName() {
 
 
 
+// Споделени полета между страниците (телефон + цени): ако сайтът има
+// content/prices.json, той е източникът за тези полета на всяка страница,
+// за да не се разминават началната и калкулаторът. Без файла функцията е
+// изключена — други сайтове с различни цени по страници не се засягат.
+// Стойностите се валидират една по една; невалидна се пропуска и остава
+// статичният HTML / JSON-ът на страницата.
+let moverSharedPricesEnabled = false;
+const MOVER_SHARED_KEY = /^(phone|price_[a-z0-9_]+)$/;
+
+function moverValidSharedFields(fields) {
+    const clean = {};
+    if (!fields || typeof fields !== 'object') return clean;
+    Object.entries(fields).forEach(([key, value]) => {
+        if (!MOVER_SHARED_KEY.test(key) || typeof value !== 'string') return;
+        const v = value.trim();
+        if (!v || v.length > 40) return;
+        if (key === 'phone') { if (moverNormalizePhone(v)) clean[key] = v; return; }
+        const num = moverParseNumber(v);
+        if (Number.isFinite(num) && num >= 0) clean[key] = v;
+    });
+    return clean;
+}
+
+async function loadSharedPrices() {
+    // Opt-in чрез <meta name="mover-shared-prices" content="1"> в страницата,
+    // за да няма 404 шум в конзолата на сайтове без споделени цени.
+    if (!document.querySelector('meta[name="mover-shared-prices"]')) return;
+    try {
+        const res = await fetch(MOVER_BASE + 'content/prices.json', { cache: 'no-store' });
+        if (!res.ok) return;
+        const data = await res.json();
+        const fields = moverValidSharedFields(data && data.fields);
+        if (Object.keys(fields).length) {
+            moverSharedPricesEnabled = true;
+            renderFields(fields);
+        }
+    } catch (error) {
+        // Без prices.json споделените цени са изключени.
+    }
+}
+
 async function loadContent() {
     try {
         const res = await fetch(MOVER_BASE + 'content/' + moverPageName() + '.json', { cache: 'no-store' });
-        if (!res.ok) return;
-        const data = await res.json();
-        renderHero(data.hero);
-        renderFields(data.fields);
-        renderSections(data.sections || []);
-        renderFooter(data.footer);
+        if (res.ok) {
+            const data = await res.json();
+            renderHero(data.hero);
+            renderFields(data.fields);
+            renderSections(data.sections || []);
+            renderFooter(data.footer);
+        }
     } catch (error) {
         // Статичният HTML остава видим, ако JSON липсва.
     }
+    await loadSharedPrices();
 }
 
 function renderHero(hero) {
@@ -71,6 +114,18 @@ function renderFields(fields) {
 // и опциите на калкулатора на същата страница се обновяват веднага, за да
 // не се разминават таблицата и сметката. Работи само ако елементите ги има
 // на страницата; на други сайтове без такива полета е без ефект.
+// Телефон в международен вид за tel:/sms: връзки: маха интервали, тирета
+// и скоби; 00359... и 359... стават +359..., водеща 0 става +359.
+// Връща '' при твърде къс номер.
+function moverNormalizePhone(text) {
+    let d = String(text || '').replace(/[^\d+]/g, '');
+    if (d.startsWith('00359')) d = '+359' + d.slice(5);
+    else if (d.startsWith('359') && d.length >= 11) d = '+' + d;
+    else if (d.startsWith('0')) d = '+359' + d.slice(1);
+    if (d.replace(/\D/g, '').length < 6) return '';
+    return d;
+}
+
 function moverParseNumber(text) {
     const m = String(text).replace(/\s/g, '').match(/-?\d+(?:[.,]\d+)?/);
     return m ? parseFloat(m[0].replace(',', '.')) : NaN;
@@ -80,9 +135,8 @@ function moverSyncFieldSideEffects(key, value) {
     const text = String(value || '').trim();
     if (!text) return;
     if (key === 'phone') {
-        let digits = text.replace(/[^\d+]/g, '');
-        if (digits.startsWith('0')) digits = '+359' + digits.slice(1);
-        if (digits.replace(/\D/g, '').length < 6) return;
+        const digits = moverNormalizePhone(text);
+        if (!digits) return;
         document.querySelectorAll('a[href^="tel:"]').forEach(a => { a.href = 'tel:' + digits; });
         document.querySelectorAll('a[href^="sms:"]').forEach(a => {
             a.href = a.href.replace(/^sms:[^?&]*/, 'sms:' + digits);
@@ -101,19 +155,28 @@ function moverSyncFieldSideEffects(key, value) {
     const fmtRate = num.toFixed(2).replace('.', ',');
     const fmtInt = Number.isInteger(num) ? String(num) : fmtRate;
     if (bandIndex !== undefined) {
+        const minMatch = text.match(/мин\.?\s*([\d.,]+)/i);
+        const min = minMatch ? parseFloat(minMatch[1].replace(',', '.')) : NaN;
+        // Бележката „мин. X €“ в таблицата следва минимума от полето,
+        // дори на страница без калкулатор (началната).
+        if (Number.isFinite(min)) {
+            const fieldEl = document.querySelector('[data-mover-field="' + key + '"]');
+            const noteCell = fieldEl?.closest('tr')?.querySelector('td:last-child');
+            if (noteCell && noteCell !== fieldEl && /мин/i.test(noteCell.textContent)) {
+                noteCell.textContent = noteCell.textContent.replace(
+                    /(мин\.?\s*)[\d.,]+/i,
+                    '$1' + (Number.isInteger(min) ? min : min.toFixed(2).replace('.', ',')));
+            }
+        }
         const select = document.querySelector('[data-calc-weight]');
         const option = select && select.options[bandIndex];
         if (!option) return;
         option.dataset.rate = num;
         option.textContent = option.textContent.replace(/[\d.,]+(\s*€\/км)/, fmtRate + '$1');
-        const minMatch = text.match(/мин\.?\s*([\d.,]+)/i);
-        if (minMatch) {
-            const min = parseFloat(minMatch[1].replace(',', '.'));
-            if (Number.isFinite(min)) {
-                option.dataset.min = min;
-                option.textContent = option.textContent.replace(
-                    /(мин\.?\s*)[\d.,]+/i, '$1' + (Number.isInteger(min) ? min : min.toFixed(2).replace('.', ',')));
-            }
+        if (Number.isFinite(min)) {
+            option.dataset.min = min;
+            option.textContent = option.textContent.replace(
+                /(мин\.?\s*)[\d.,]+/i, '$1' + (Number.isInteger(min) ? min : min.toFixed(2).replace('.', ',')));
         }
         select.dispatchEvent(new Event('change', { bubbles: true }));
         return;
@@ -249,8 +312,8 @@ function repeaterItem(type, item = {}) {
         const controls = document.createElement('div');
         controls.className = 'mover-item-controls';
         controls.innerHTML = `
-            <button onclick="editRepeaterItem(this)">✏️ Редактирай</button>
-            <button onclick="this.closest('.mover-item').remove()">🗑️ Изтрий</button>`;
+            <button type="button" data-mover-action="edit-repeater">✏️ Редактирай</button>
+            <button type="button" data-mover-action="delete-repeater">🗑️ Изтрий</button>`;
         wrap.appendChild(controls);
     }
     return wrap;
@@ -279,7 +342,7 @@ function editRepeaterItem(button) {
                 </label>`).join('')}
             <div class="mover-modal-buttons">
                 <button class="mover-btn-save">Запази</button>
-                <button class="mover-btn-cancel" onclick="closeModal()">Отказ</button>
+                <button type="button" class="mover-btn-cancel" data-mover-action="close-modal">Отказ</button>
             </div>
         </div>`;
     document.body.appendChild(modal);
@@ -495,6 +558,29 @@ function openTariffsModal() {
     };
 }
 
+// Делегирани кликове за бутоните на панела. Inline onclick атрибути
+// НЕ се ползват: строга CSP (script-src 'self') ги блокира и моливчетата
+// умират на хостинга. Шаблоните в клиентския HTML ползват същите
+// data-mover-action атрибути (add-gallery-image / add-item).
+document.addEventListener('click', (event) => {
+    const btn = event.target.closest('[data-mover-action]');
+    if (!btn) return;
+    const action = btn.dataset.moverAction;
+    if (action === 'edit-field') { event.preventDefault(); openFieldModal(btn); }
+    else if (action === 'edit-element') openEditModal(btn);
+    else if (action === 'save-field') saveFieldEdit();
+    else if (action === 'save-modal') saveModalEdit();
+    else if (action === 'close-modal') closeModal();
+    else if (action === 'move-section') moveSection(btn, Number(btn.dataset.dir) || 1);
+    else if (action === 'delete-section') deleteSection(btn);
+    else if (action === 'add-section') addSection(btn.dataset.type);
+    else if (action === 'edit-repeater') editRepeaterItem(btn);
+    else if (action === 'delete-repeater') btn.closest('.mover-item')?.remove();
+    else if (action === 'add-gallery-image') moverAddGalleryImage(btn);
+    else if (action === 'add-item') moverAddItem(btn);
+    else if (action === 'trigger-upload') moverTriggerImageUpload(btn);
+});
+
 // ---------- Вход и режим на редакция ----------
 
 function adminLogin() {
@@ -580,7 +666,7 @@ function enableEditMode() {
     });
 
     document.querySelectorAll('[data-mover-field]').forEach(wrapFieldElement);
-    document.querySelectorAll('.add-image-btn[onclick*="moverAddGalleryImage"]').forEach(btn => {
+    document.querySelectorAll('.add-image-btn').forEach(btn => {
         if (btn.nextElementSibling?.classList.contains('mover-format-note')) return;
         const note = document.createElement('p');
         note.className = 'mover-format-note';
@@ -618,7 +704,7 @@ function wrapEditableElement(element) {
     wrapper.appendChild(element);
     const controls = document.createElement('div');
     controls.className = 'mover-controls';
-    controls.innerHTML = `<button class="mover-btn-edit" onclick="openEditModal(this)">✏️ Редактирай</button>`;
+    controls.innerHTML = `<button type="button" class="mover-btn-edit" data-mover-action="edit-element">✏️ Редактирай</button>`;
     wrapper.appendChild(controls);
 }
 
@@ -629,7 +715,7 @@ function wrapFieldElement(element) {
         element.closest('details')?.setAttribute('open', '');
         const controls = document.createElement('span');
         controls.className = 'mover-controls';
-        controls.innerHTML = `<button class="mover-btn-edit" onclick="event.preventDefault();openFieldModal(this)">✏️</button>`;
+        controls.innerHTML = `<button type="button" class="mover-btn-edit" data-mover-action="edit-field">✏️</button>`;
         element.appendChild(controls);
         return;
     }
@@ -640,7 +726,7 @@ function wrapFieldElement(element) {
     wrapper.appendChild(element);
     const controls = document.createElement('span');
     controls.className = 'mover-controls';
-    controls.innerHTML = `<button class="mover-btn-edit" onclick="openFieldModal(this)">✏️</button>`;
+    controls.innerHTML = `<button type="button" class="mover-btn-edit" data-mover-action="edit-field">✏️</button>`;
     wrapper.appendChild(controls);
 }
 
@@ -657,8 +743,8 @@ function openFieldModal(button) {
             <h2>Редакция</h2>
             <input type="text" id="mover-edit-input" class="mover-edit-input">
             <div class="mover-modal-buttons">
-                <button onclick="saveFieldEdit()" class="mover-btn-save">Запази</button>
-                <button onclick="closeModal()" class="mover-btn-cancel">Отказ</button>
+                <button type="button" data-mover-action="save-field" class="mover-btn-save">Запази</button>
+                <button type="button" data-mover-action="close-modal" class="mover-btn-cancel">Отказ</button>
             </div>
         </div>`;
     document.body.appendChild(modal);
@@ -670,27 +756,62 @@ function openFieldModal(button) {
 
 function saveFieldEdit() {
     const input = document.getElementById('mover-edit-input');
-    if (currentEditingElement && input) {
-        const key = currentEditingElement.dataset.moverField || '';
-        const value = input.value.trim();
-        // Празен телефон или цена не се приема — иначе сайтът остава без
-        // номер за обаждане или с празна цена.
-        if ((key === 'phone' || key.startsWith('price_')) && !value) {
-            showToast(key === 'phone'
-                ? 'Телефонът не може да е празен.'
-                : 'Цената не може да е празна.', 'error');
-            input.focus();
-            return;
-        }
-        if (key === 'phone' && value.replace(/\D/g, '').length < 6) {
-            showToast('Телефонът изглежда непълен. Провери номера.', 'error');
-            input.focus();
-            return;
-        }
-        currentEditingElement.textContent = value;
-        moverSyncFieldSideEffects(key, value);
-        showToast('Готово. Натисни „Запази всичко“.', 'info');
+    if (!currentEditingElement || !input) { closeModal(); return; }
+    const element = currentEditingElement;
+    const key = element.dataset.moverField || '';
+    const value = input.value.trim();
+    const oldValue = element.textContent.replace('✏️', '').trim();
+    // Празен телефон или цена не се приема — иначе сайтът остава без
+    // номер за обаждане или с празна цена.
+    if ((key === 'phone' || key.startsWith('price_')) && !value) {
+        showToast(key === 'phone'
+            ? 'Телефонът не може да е празен.'
+            : 'Цената не може да е празна.', 'error');
+        input.focus();
+        return;
     }
+    if (key === 'phone' && !moverNormalizePhone(value)) {
+        showToast('Телефонът изглежда непълен. Провери номера.', 'error');
+        input.focus();
+        return;
+    }
+    if (key.startsWith('price_')) {
+        if (value.length > 40) {
+            showToast('Цената е твърде дълга. Напиши я кратко, например „1,50 €/км“.', 'error');
+            input.focus();
+            return;
+        }
+        if (/\p{Extended_Pictographic}/u.test(value)) {
+            showToast('Цената не може да съдържа емоджи. Напиши я с числа, например „1,50 €/км“.', 'error');
+            input.focus();
+            return;
+        }
+        // Цена без число („безплатно“) би се разминала с калкулатора.
+        // Полета, които и досега са били само текст, не се пипат.
+        const newNum = moverParseNumber(value);
+        const oldNum = moverParseNumber(oldValue);
+        if (Number.isFinite(oldNum) && (!Number.isFinite(newNum) || newNum < 0)) {
+            showToast('Цената трябва да съдържа число, например „1,50 €/км“.', 'error');
+            input.focus();
+            return;
+        }
+        // Голяма промяна (>50%) иска потвърждение — защита от грешка при писане.
+        if (Number.isFinite(oldNum) && oldNum > 0 && Number.isFinite(newNum)
+                && Math.abs(newNum - oldNum) / oldNum > 0.5) {
+            moverConfirm(
+                'Цената се променя от „' + oldValue + '“ на „' + value + '“. Сигурен ли си?',
+                () => applyFieldEdit(element, key, value),
+                { keepExisting: true });
+            return;
+        }
+    }
+    applyFieldEdit(element, key, value);
+}
+
+function applyFieldEdit(element, key, value) {
+    element.textContent = value;
+    moverSyncFieldSideEffects(key, value);
+    showToast('Готово. Натисни „Запази всичко“.', 'info');
     closeModal();
 }
 
@@ -699,9 +820,9 @@ function wrapSectionControls(sectionEl) {
     const controls = document.createElement('div');
     controls.className = 'mover-section-controls';
     controls.innerHTML = `
-        <button onclick="moveSection(this, -1)" title="Нагоре">⬆️</button>
-        <button onclick="moveSection(this, 1)" title="Надолу">⬇️</button>
-        <button onclick="deleteSection(this)" title="Изтрий секцията">🗑️</button>`;
+        <button type="button" data-mover-action="move-section" data-dir="-1" title="Нагоре">⬆️</button>
+        <button type="button" data-mover-action="move-section" data-dir="1" title="Надолу">⬇️</button>
+        <button type="button" data-mover-action="delete-section" title="Изтрий секцията">🗑️</button>`;
     sectionEl.appendChild(controls);
 }
 
@@ -718,10 +839,11 @@ function moveSection(button, direction) {
     }
 }
 
-function moverConfirm(message, onYes) {
-    document.querySelector('.mover-modal')?.remove();
+function moverConfirm(message, onYes, options = {}) {
+    if (!options.keepExisting) document.querySelector('.mover-modal')?.remove();
     const modal = document.createElement('div');
     modal.className = 'mover-modal';
+    if (options.keepExisting) modal.style.zIndex = '10003';
     modal.innerHTML = `
         <div class="mover-modal-content">
             <p class="mover-confirm-text"></p>
@@ -760,8 +882,8 @@ function openEditModal(button) {
             <h2>Редакция на текст</h2>
             <textarea id="mover-edit-textarea" rows="8"></textarea>
             <div class="mover-modal-buttons">
-                <button onclick="saveModalEdit()" class="mover-btn-save">Запази</button>
-                <button onclick="closeModal()" class="mover-btn-cancel">Отказ</button>
+                <button type="button" data-mover-action="save-modal" class="mover-btn-save">Запази</button>
+                <button type="button" data-mover-action="close-modal" class="mover-btn-cancel">Отказ</button>
             </div>
         </div>`;
     document.body.appendChild(modal);
@@ -825,17 +947,17 @@ function showAddSectionModal() {
         <div class="mover-modal-content">
             <h2>Нова секция</h2>
             <div class="mover-section-choices">
-                <button onclick="addSection('text')">📝 Текст</button>
-                <button onclick="addSection('image')">🖼️ Снимка</button>
-                <button onclick="addSection('image-text')">🖼️📝 Снимка и текст</button>
-                <button onclick="addSection('gallery')">🎨 Галерия</button>
-                <button onclick="addSection('services')">🧰 Услуги с цени</button>
-                <button onclick="addSection('reviews')">⭐ Отзиви</button>
-                <button onclick="addSection('cta')">📢 Призив за действие</button>
-                <button onclick="addSection('divider')">➖ Разделител</button>
+                <button type="button" data-mover-action="add-section" data-type="text">📝 Текст</button>
+                <button type="button" data-mover-action="add-section" data-type="image">🖼️ Снимка</button>
+                <button type="button" data-mover-action="add-section" data-type="image-text">🖼️📝 Снимка и текст</button>
+                <button type="button" data-mover-action="add-section" data-type="gallery">🎨 Галерия</button>
+                <button type="button" data-mover-action="add-section" data-type="services">🧰 Услуги с цени</button>
+                <button type="button" data-mover-action="add-section" data-type="reviews">⭐ Отзиви</button>
+                <button type="button" data-mover-action="add-section" data-type="cta">📢 Призив за действие</button>
+                <button type="button" data-mover-action="add-section" data-type="divider">➖ Разделител</button>
             </div>
             <div class="mover-modal-buttons">
-                <button onclick="closeModal()" class="mover-btn-cancel">Отказ</button>
+                <button type="button" data-mover-action="close-modal" class="mover-btn-cancel">Отказ</button>
             </div>
         </div>`;
     document.body.appendChild(modal);
@@ -1072,15 +1194,30 @@ async function restorePrevious() {
 }
 
 async function saveAllContent() {
-    // Защита и при запис: празен телефон не се записва никога.
+    // Защита и при запис: празен телефон и цена без число не се записват никога.
     const phoneEl = document.querySelector('[data-mover-field="phone"]');
-    if (phoneEl && !phoneEl.textContent.replace('✏️', '').trim()) {
-        showToast('Телефонът е празен — попълни го преди запис.', 'error');
+    if (phoneEl && !moverNormalizePhone(phoneEl.textContent.replace('✏️', '').trim())) {
+        showToast('Телефонът е празен или непълен — попълни го преди запис.', 'error');
+        return;
+    }
+    const syncKeys = ['price_p2000','price_p2500','price_p3000','price_pover',
+        'price_ditch','price_flipditch','price_fliproad','price_load',
+        'price_crane2','price_craneover','price_hook','price_dollies','price_night'];
+    let badPrice = null;
+    document.querySelectorAll('[data-mover-field^="price_"]').forEach(el => {
+        const v = el.textContent.replace('✏️', '').trim();
+        const num = moverParseNumber(v);
+        if (!v || v.length > 40) badPrice = v;
+        else if (syncKeys.includes(el.dataset.moverField)
+                && (!Number.isFinite(num) || num < 0)) badPrice = v;
+    });
+    if (badPrice !== null) {
+        showToast('Има цена без число („' + badPrice + '“) — поправи я преди запис.', 'error');
         return;
     }
     if (isDemoMode) {
         moverDemoPersist();
-        showToast('Запазено в демото. Презареди, за да се върне оригиналът', 'success');
+        showToast('Запазено в демото. Бутонът „Върни демото в началото“ възстановява оригинала.', 'success');
         return;
     }
     const saveBtn = document.getElementById('mover-global-save');
@@ -1097,7 +1234,31 @@ async function saveAllContent() {
         const result = await res.json().catch(() => ({}));
         if (res.ok && result.ok) {
             localStorage.removeItem('mover_content_backup');
-            showToast('✅ Запазено. Промените са на живо.', 'success');
+            // Споделените цени/телефон отиват и в content/prices.json,
+            // за да важат на всички страници. Съществуващият save.php
+            // пише файла без промяна (page=prices, само fields).
+            let sharedOk = true;
+            if (moverSharedPricesEnabled) {
+                const shared = {};
+                Object.entries(content.fields || {}).forEach(([k, v]) => {
+                    if (MOVER_SHARED_KEY.test(k)) shared[k] = v;
+                });
+                if (Object.keys(shared).length) {
+                    try {
+                        const r2 = await fetch('mover-admin/save.php?page=prices', {
+                            method: 'POST',
+                            headers: { 'Content-Type': 'application/json' },
+                            body: JSON.stringify({ fields: shared })
+                        });
+                        const d2 = await r2.json().catch(() => ({}));
+                        sharedOk = r2.ok && d2.ok;
+                    } catch (e) { sharedOk = false; }
+                }
+            }
+            showToast(sharedOk
+                ? '✅ Запазено. Промените са на живо.'
+                : '⚠️ Страницата е запазена, но цените не се синхронизираха към другите страници. Опитай „Запази всичко“ отново.',
+                sharedOk ? 'success' : 'error');
         } else if (res.status === 403) {
             localStorage.setItem('mover_content_backup', JSON.stringify(content));
             showToast('Сесията е изтекла. Влез отново с #admin — промените са пазени локално.', 'error');
@@ -1215,8 +1376,14 @@ function injectDemoBanner() {
 
 function moverDemoPersist() {
     try {
+        const content = collectAllContent();
+        const shared = {};
+        Object.entries(content.fields || {}).forEach(([k, v]) => {
+            if (MOVER_SHARED_KEY.test(k)) shared[k] = v;
+        });
         sessionStorage.setItem(MOVER_DEMO_KEY, JSON.stringify({
-            content: collectAllContent(),
+            content,
+            shared: moverValidSharedFields(shared),
             tariffs: { ...moverTariffs }
         }));
     } catch (e) { /* sessionStorage може да е недостъпен — промените остават на екрана */ }
@@ -1232,6 +1399,10 @@ function moverDemoRestore() {
             renderFields(saved.content.fields);
             renderSections(saved.content.sections || []);
             renderFooter(saved.content.footer);
+        }
+        // Споделените цени от демото важат и на другата страница.
+        if (moverSharedPricesEnabled && saved.shared) {
+            renderFields(moverValidSharedFields(saved.shared));
         }
         if (saved.tariffs) {
             moverTariffs = moverSanitizeTariffs(saved.tariffs);
