@@ -1,0 +1,24 @@
+name: Unpack site
+on:
+  push:
+    branches: [main]
+permissions:
+  contents: write
+jobs:
+  unpack:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unpack and commit
+        run: |
+          if [ ! -f anarchia-site.zip ]; then echo "no zip"; exit 0; fi
+          unzip -o anarchia-site.zip
+          if [ -d anarchia-site ]; then cp -a anarchia-site/. ./; rm -rf anarchia-site; fi
+          rm -f anarchia-site.zip
+          rm -rf .github/workflows/unzip.yml
+          find . -path ./.git -prune -o -type f -print | sort
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Anarchia Assistance site v1"
+          git push origin HEAD:main
