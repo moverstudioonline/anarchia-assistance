@@ -1,0 +1,23 @@
+name: unzip-round7
+on:
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  unzip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Unzip site to repo root
+        run: |
+          set -e
+          unzip -o anarchia-site.zip -d /tmp/site
+          if [ -d /tmp/site/anarchia-site ]; then SRC=/tmp/site/anarchia-site; else SRC=/tmp/site; fi
+          cp -a "$SRC"/. .
+          rm -f anarchia-site.zip
+          rm -f .github/workflows/unzip-round7.yml
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -m "Spider photo in gallery" || echo "No changes"
+          git push
