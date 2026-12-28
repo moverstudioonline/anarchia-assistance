@@ -1,16 +1,47 @@
 {
-  "lightPerKm": 1.0,
-  "lightMin": 50,
-  "midPerKm": 1.05,
-  "midMin": 55,
-  "heavyPerKm": 1.15,
-  "heavyMin": 60,
-  "servicePerKm": 0.8,
-  "serviceMin": 30,
-  "noHook": 5,
-  "tire": 20,
-  "delayHour": 15,
-  "heavyAccident": 75,
-  "ditch": 75,
-  "nightPercent": 30
+  "schema": "four-bands",
+  "currency": "EUR",
+  "bands": [
+    {
+      "key": "p2000",
+      "label": "До 2000 кг",
+      "perKm": 1.5,
+      "min": 70
+    },
+    {
+      "key": "p2500",
+      "label": "До 2500 кг",
+      "perKm": 2.0,
+      "min": 90
+    },
+    {
+      "key": "p3000",
+      "label": "До 3000 кг",
+      "perKm": 2.0,
+      "min": 120
+    },
+    {
+      "key": "pover",
+      "label": "Над 3000 кг",
+      "perKm": 3.0,
+      "min": 250
+    }
+  ],
+  "extras": {
+    "ditch": 100,
+    "flipditch": 150,
+    "fliproad": 100,
+    "load": 100,
+    "crane2": 150,
+    "craneover": 200,
+    "hook": 20,
+    "dolliesPerPiece": 30,
+    "jumpStart": 30,
+    "jumpPerKm": 1.5,
+    "fuelPerKm": 1.5,
+    "tirePerPiece": 30,
+    "tirePerKm": 1.5,
+    "nightPercent": 30,
+    "delayHour": 40
+  }
 }

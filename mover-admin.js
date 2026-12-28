@@ -59,8 +59,81 @@ function renderFields(fields) {
     if (!fields) return;
     document.querySelectorAll('[data-mover-field]').forEach(el => {
         const key = el.dataset.moverField;
-        if (fields[key]) el.textContent = fields[key];
+        if (fields[key]) {
+            el.textContent = fields[key];
+            moverSyncFieldSideEffects(key, fields[key]);
+        }
     });
+}
+
+// ---------- Синхронизация: телефон и цени -> връзки и калкулатор ----------
+// Когато клиентът смени телефона или цена през панела, tel:/sms: връзките
+// и опциите на калкулатора на същата страница се обновяват веднага, за да
+// не се разминават таблицата и сметката. Работи само ако елементите ги има
+// на страницата; на други сайтове без такива полета е без ефект.
+function moverParseNumber(text) {
+    const m = String(text).replace(/\s/g, '').match(/-?\d+(?:[.,]\d+)?/);
+    return m ? parseFloat(m[0].replace(',', '.')) : NaN;
+}
+
+function moverSyncFieldSideEffects(key, value) {
+    const text = String(value || '').trim();
+    if (!text) return;
+    if (key === 'phone') {
+        let digits = text.replace(/[^\d+]/g, '');
+        if (digits.startsWith('0')) digits = '+359' + digits.slice(1);
+        if (digits.replace(/\D/g, '').length < 6) return;
+        document.querySelectorAll('a[href^="tel:"]').forEach(a => { a.href = 'tel:' + digits; });
+        document.querySelectorAll('a[href^="sms:"]').forEach(a => {
+            a.href = a.href.replace(/^sms:[^?&]*/, 'sms:' + digits);
+        });
+        return;
+    }
+    const bandIndex = { price_p2000: 0, price_p2500: 1, price_p3000: 2, price_pover: 3 }[key];
+    const extraKey = {
+        price_ditch: 'ditch', price_flipditch: 'flipditch', price_fliproad: 'fliproad',
+        price_load: 'load', price_crane2: 'crane2', price_craneover: 'craneover',
+        price_hook: 'hook', price_dollies: 'dollies', price_night: 'night'
+    }[key];
+    if (bandIndex === undefined && !extraKey) return;
+    const num = moverParseNumber(text);
+    if (!Number.isFinite(num) || num < 0) return;
+    const fmtRate = num.toFixed(2).replace('.', ',');
+    const fmtInt = Number.isInteger(num) ? String(num) : fmtRate;
+    if (bandIndex !== undefined) {
+        const select = document.querySelector('[data-calc-weight]');
+        const option = select && select.options[bandIndex];
+        if (!option) return;
+        option.dataset.rate = num;
+        option.textContent = option.textContent.replace(/[\d.,]+(\s*€\/км)/, fmtRate + '$1');
+        const minMatch = text.match(/мин\.?\s*([\d.,]+)/i);
+        if (minMatch) {
+            const min = parseFloat(minMatch[1].replace(',', '.'));
+            if (Number.isFinite(min)) {
+                option.dataset.min = min;
+                option.textContent = option.textContent.replace(
+                    /(мин\.?\s*)[\d.,]+/i, '$1' + (Number.isInteger(min) ? min : min.toFixed(2).replace('.', ',')));
+            }
+        }
+        select.dispatchEvent(new Event('change', { bubbles: true }));
+        return;
+    }
+    const input = document.querySelector('[data-calc-key="' + extraKey + '"]');
+    if (!input) return;
+    if (extraKey === 'night') {
+        input.dataset.percent = num;
+        const span = input.closest('label')?.querySelector('span');
+        if (span) span.textContent = span.textContent.replace(/\+\s*[\d.,]+\s*%/, '+' + fmtInt + '%');
+        const box = input.closest('[data-calc]');
+        if (box && box.dataset.labelNight) {
+            box.dataset.labelNight = box.dataset.labelNight.replace(/\+\s*[\d.,]+\s*%/, '+' + fmtInt + '%');
+        }
+    } else {
+        input.dataset.price = num;
+        const span = input.closest('label')?.querySelector('span');
+        if (span) span.textContent = span.textContent.replace(/[\d.,]+(\s*€)/, fmtInt + '$1');
+    }
+    input.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
 function renderFooter(footer) {
@@ -297,7 +370,15 @@ function renderTariffs() {
 async function loadCalculatorTariffs() {
     try {
         const res = await fetch(MOVER_BASE + 'content/calculator.json', { cache: 'no-store' });
-        if (res.ok) moverTariffs = moverSanitizeTariffs(await res.json());
+        if (res.ok) {
+            const data = await res.json();
+            // schema "four-bands" (четири тегловни класа) се пази за
+            // разширението на панела; старите light/mid/heavy полета не
+            // се четат от нея и не бива да се бъркат с тарифите на клиента.
+            if (!data || data.schema !== 'four-bands') {
+                moverTariffs = moverSanitizeTariffs(data);
+            }
+        }
     } catch (error) {
         // Без JSON калкулаторът работи със стойностите по подразбиране.
     }
@@ -590,7 +671,24 @@ function openFieldModal(button) {
 function saveFieldEdit() {
     const input = document.getElementById('mover-edit-input');
     if (currentEditingElement && input) {
-        currentEditingElement.textContent = input.value.trim();
+        const key = currentEditingElement.dataset.moverField || '';
+        const value = input.value.trim();
+        // Празен телефон или цена не се приема — иначе сайтът остава без
+        // номер за обаждане или с празна цена.
+        if ((key === 'phone' || key.startsWith('price_')) && !value) {
+            showToast(key === 'phone'
+                ? 'Телефонът не може да е празен.'
+                : 'Цената не може да е празна.', 'error');
+            input.focus();
+            return;
+        }
+        if (key === 'phone' && value.replace(/\D/g, '').length < 6) {
+            showToast('Телефонът изглежда непълен. Провери номера.', 'error');
+            input.focus();
+            return;
+        }
+        currentEditingElement.textContent = value;
+        moverSyncFieldSideEffects(key, value);
         showToast('Готово. Натисни „Запази всичко“.', 'info');
     }
     closeModal();
@@ -974,6 +1072,12 @@ async function restorePrevious() {
 }
 
 async function saveAllContent() {
+    // Защита и при запис: празен телефон не се записва никога.
+    const phoneEl = document.querySelector('[data-mover-field="phone"]');
+    if (phoneEl && !phoneEl.textContent.replace('✏️', '').trim()) {
+        showToast('Телефонът е празен — попълни го преди запис.', 'error');
+        return;
+    }
     if (isDemoMode) {
         moverDemoPersist();
         showToast('Запазено в демото. Презареди, за да се върне оригиналът', 'success');

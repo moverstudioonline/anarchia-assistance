@@ -27,10 +27,12 @@
       });
       if(dolliesCheck&&dolliesCheck.checked){
         var q=Math.min(4,Math.max(1,parseInt(dolliesQty.value,10)||1));
-        total+=30*q;rows.push([lblDollies+' × '+q,30*q]);
+        var dp=parseFloat(dolliesCheck.dataset.price)||30;
+        total+=dp*q;rows.push([lblDollies+' × '+q,dp*q]);
       }
       if(night&&night.checked){
-        var surcharge=total*0.3;total+=surcharge;
+        var np=(parseFloat(night.dataset.percent)||30)/100;
+        var surcharge=total*np;total+=surcharge;
         rows.push([lblNight,surcharge]);
       }
       sum.textContent=fmt(total);
@@ -63,7 +65,9 @@
       navigator.geolocation.getCurrentPosition(function(pos){
         var lat=pos.coords.latitude.toFixed(6),lon=pos.coords.longitude.toFixed(6);
         var text=(btn.dataset.sms||'I am here: ')+'https://www.google.com/maps?q='+lat+','+lon;
-        window.location.href='sms:+359882595135?&body='+encodeURIComponent(text);
+        var tel=document.querySelector('a[href^="tel:"]');
+        var num=tel?tel.getAttribute('href').slice(4):'+359882595135';
+        window.location.href='sms:'+num+'?&body='+encodeURIComponent(text);
         btn.textContent=label;
       },function(){alert(btn.dataset.fail||'Location failed. Call 0882 59 51 35.');btn.textContent=label;},{timeout:10000});
     });
