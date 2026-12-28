@@ -98,12 +98,46 @@ function moverPriceError(key, value, oldValue) {
     if (!numbers.length) {
         return Number.isFinite(oldNum) ? 'Цената трябва да съдържа число, например „1,50 €/км“.' : '';
     }
-    for (const item of numbers) {
-        if (!(item.value > 0)) return 'Цената трябва да е по-голяма от нула.';
-        if (item.kind === 'perKm' && item.value > 20) return 'Цената е твърде голяма. Максимумът е 20 €/км.';
-        if (item.kind === 'min' && item.value > 2000) return 'Минимумът е твърде голям. Максимумът е 2000 €.';
-        if (item.kind === 'percent' && item.value > 200) return 'Надценката е твърде голяма. Максимумът е 200%.';
-        if (item.kind === 'fixed' && item.value > 5000) return 'Цената е твърде голяма. Максимумът е 5000 €.';
+    // Контекстът на полето е част от валидацията: „80 € мин.“ в поле за
+    // ставка не е обикновена сума 80 — това е минимум, написан в грешно
+    // поле. Без тази проверка нормализацията го слага в шаблона
+    // „1,50 €/км“ и става ставка 80 €/км.
+    const isBand = /^(price_p2000|price_p2500|price_p3000|price_pover)$/.test(key);
+    const hasMinMarker = /(?:мин|min)\.?/i.test(v);
+    const hasPerKmMarker = /\/\s*(?:км|km)/i.test(v);
+    const oldHasMinMarker = /(?:мин|min)\.?/i.test(String(oldValue || ''));
+    const oldHasPerKmMarker = /\/\s*(?:км|km)/i.test(String(oldValue || ''));
+    if (isBand && hasMinMarker && numbers.length === 1) {
+        return 'Това поле е за цената на километър, например 1,50 €/км.';
+    }
+    if (oldHasMinMarker && !oldHasPerKmMarker && hasPerKmMarker && !hasMinMarker) {
+        return 'Това поле е за минималната сума, например мин. 70 €.';
+    }
+    if (!isBand && /^price_[a-z0-9_]+$/.test(key) && hasMinMarker) {
+        return 'Това поле е за цената на услугата, например 150 €.';
+    }
+    if (isBand && numbers.length === 2 && !hasMinMarker) {
+        return 'Пиши първо цената на километър, после минимума: 1,50 €/км, мин. 70 €.';
+    }
+    const checkCeilings = (items) => {
+        for (const item of items) {
+            if (!(item.value > 0)) return 'Цената трябва да е по-голяма от нула.';
+            if (item.kind === 'perKm' && item.value > 20) return 'Цената е твърде голяма. Максимумът е 20 €/км.';
+            if (item.kind === 'min' && item.value > 2000) return 'Минимумът е твърде голям. Максимумът е 2000 €.';
+            if (item.kind === 'percent' && item.value > 200) return 'Надценката е твърде голяма. Максимумът е 200%.';
+            if (item.kind === 'fixed' && item.value > 5000) return 'Цената е твърде голяма. Максимумът е 5000 €.';
+        }
+        return '';
+    };
+    const directError = checkCeilings(numbers);
+    if (directError) return directError;
+    // Финалната (нормализирана) стойност се проверява отново по вида на
+    // полето: голо „80“ в поле за ставка става „80,00 €/км“ и трябва да
+    // удари тавана 20 €/км, а не тавана за обикновена сума.
+    if (/^price_[a-z0-9_]+$/.test(key)) {
+        const normalized = moverNormalizePrice(key, v, oldValue);
+        const finalError = checkCeilings(moverPriceNumbers(normalized));
+        if (finalError) return finalError;
     }
     return '';
 }
@@ -119,7 +153,7 @@ function moverPriceNumbers(text) {
         const before = v.slice(Math.max(0, m.index - 8), m.index);
         const after = v.slice(m.index + m[0].length, m.index + m[0].length + 10);
         let kind = 'fixed';
-        if (/мин\.?\s*$/i.test(before)) kind = 'min';
+        if (/мин\.?\s*$/i.test(before) || /^\s*€?\s*(?:мин|min)\.?/i.test(after)) kind = 'min';
         else if (/^\s*€?\s*\/(км|km)/i.test(after)) kind = 'perKm';
         else if (/^\s*%/.test(after)) kind = 'percent';
         out.push({ value: parseFloat(m[0].replace(',', '.')), kind });
@@ -149,6 +183,21 @@ function moverNormalizePrice(key, value, oldValue) {
     const v = String(value || '').trim().replace(/\s+/g, ' ');
     const numbers = moverPriceNumbers(v);
     if (!numbers.length) return v;
+    // Ставка + минимум се четат по маркерите, не по реда: и
+    // „мин. 80 € 1,50 €/км“, и „1,50 €/км 80 € мин.“ стават каноничното
+    // „1,50 €/км мин. 80 €“. Иначе калкулаторът взима първото число.
+    if (/^(price_p2000|price_p2500|price_p3000|price_pover)$/.test(key)
+            && numbers.length === 2 && /(?:мин|min)\.?/i.test(v)) {
+        const rate = numbers.find(n => n.kind === 'perKm')
+            || numbers.find(n => n.kind !== 'min');
+        const min = numbers.find(n => n.kind === 'min')
+            || numbers.find(n => n !== rate);
+        if (rate && min && rate !== min) {
+            const fmt = (num, decimals) => num.toFixed(decimals).replace('.', ',');
+            return fmt(rate.value, 2) + ' €/км мин. '
+                + fmt(min.value, min.value % 1 ? 2 : 0) + ' €';
+        }
+    }
     const template = (oldValue && moverPriceNumbers(oldValue).length === numbers.length)
         ? String(oldValue).trim() : MOVER_PRICE_TEMPLATES[key];
     if (!template || moverPriceNumbers(template).length !== numbers.length) return v;
@@ -382,13 +431,17 @@ function moverSyncFieldSideEffects(key, value) {
         price_hook: 'hook', price_dollies: 'dollies', price_night: 'night'
     }[key];
     if (bandIndex === undefined && !extraKey) return;
-    const num = moverParseNumber(text);
+    const syncNumbers = moverPriceNumbers(text);
+    const rateItem = syncNumbers.find(n => n.kind === 'perKm');
+    const num = bandIndex !== undefined
+        ? (rateItem || syncNumbers.find(n => n.kind !== 'min') || {}).value
+        : moverParseNumber(text);
     if (!Number.isFinite(num) || num <= 0) return;
     const fmtRate = num.toFixed(2).replace('.', ',');
     const fmtInt = Number.isInteger(num) ? String(num) : fmtRate;
     if (bandIndex !== undefined) {
-        const minMatch = text.match(/мин\.?\s*([\d.,]+)/i);
-        const min = minMatch ? parseFloat(minMatch[1].replace(',', '.')) : NaN;
+        const minItem = syncNumbers.find(n => n.kind === 'min');
+        const min = minItem ? minItem.value : NaN;
         // Бележката „мин. X €“ в таблицата следва минимума от полето,
         // дори на страница без калкулатор (началната).
         if (Number.isFinite(min)) {
@@ -418,10 +471,13 @@ function moverSyncFieldSideEffects(key, value) {
     if (extraKey === 'night') {
         input.dataset.percent = num;
         const span = input.closest('label')?.querySelector('span');
-        if (span) span.textContent = span.textContent.replace(/\+\s*[\d.,]+\s*%/, '+' + fmtInt + '%');
+        const replacePercent = (label) => label
+            .replace(/(\+\s*%)\s*[\d.,]+/, '$1' + fmtInt)
+            .replace(/(\+\s*)[\d.,]+(\s*%)/, '$1' + fmtInt + '$2');
+        if (span) span.textContent = replacePercent(span.textContent);
         const box = input.closest('[data-calc]');
         if (box && box.dataset.labelNight) {
-            box.dataset.labelNight = box.dataset.labelNight.replace(/\+\s*[\d.,]+\s*%/, '+' + fmtInt + '%');
+            box.dataset.labelNight = replacePercent(box.dataset.labelNight);
         }
     } else {
         input.dataset.price = num;
@@ -1038,8 +1094,10 @@ function saveFieldEdit() {
             input.value = normalized;
             return saveFieldEditNormalized(element, key, normalized, oldValue);
         }
-        const newNum = moverParseNumber(value);
-        const oldNum = moverParseNumber(oldValue);
+        const newNum = (moverPriceNumbers(value).find(n => n.kind === 'perKm')
+            || moverPriceNumbers(value).find(n => n.kind !== 'min') || {}).value;
+        const oldNum = (moverPriceNumbers(oldValue).find(n => n.kind === 'perKm')
+            || moverPriceNumbers(oldValue).find(n => n.kind !== 'min') || {}).value;
         // Голяма промяна (>50%) иска потвърждение — защита от грешка при писане.
         if (Number.isFinite(oldNum) && oldNum > 0 && Number.isFinite(newNum)
                 && Math.abs(newNum - oldNum) / oldNum > 0.5) {
@@ -1054,8 +1112,10 @@ function saveFieldEdit() {
 }
 
 function saveFieldEditNormalized(element, key, value, oldValue) {
-    const newNum = moverParseNumber(value);
-    const oldNum = moverParseNumber(oldValue);
+    const newNum = (moverPriceNumbers(value).find(n => n.kind === 'perKm')
+        || moverPriceNumbers(value).find(n => n.kind !== 'min') || {}).value;
+    const oldNum = (moverPriceNumbers(oldValue).find(n => n.kind === 'perKm')
+        || moverPriceNumbers(oldValue).find(n => n.kind !== 'min') || {}).value;
     if (Number.isFinite(oldNum) && oldNum > 0 && Number.isFinite(newNum)
             && Math.abs(newNum - oldNum) / oldNum > 0.5) {
         moverConfirm(

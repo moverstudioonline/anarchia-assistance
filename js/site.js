@@ -10,7 +10,7 @@
         dolliesQty=box.querySelector('[data-calc-dollies-qty]'),
         locale=box.dataset.locale||'bg-BG',
         lblBase=box.dataset.labelBase||'Репатриране',lblDollies=box.dataset.labelDollies||'Помощни колички',
-        lblNight=box.dataset.labelNight||'Нощна тарифа +30%',lblMin=box.dataset.labelMin||'мин.',lblKm=box.dataset.labelKm||'км';
+        lblMin=box.dataset.labelMin||'мин.',lblKm=box.dataset.labelKm||'км';
     if(!w||!km||!sum)return;
     function fmt(n){var r=Math.round(n*100)/100;return r.toLocaleString(locale,{minimumFractionDigits:r%1?2:0,maximumFractionDigits:r%1?2:0})+' €';}
     function calc(){
@@ -33,7 +33,7 @@
       if(night&&night.checked){
         var np=(parseFloat(night.dataset.percent)||30)/100;
         var surcharge=total*np;total+=surcharge;
-        rows.push([lblNight,surcharge]);
+        rows.push([box.dataset.labelNight||'Нощна тарифа +30%',surcharge]);
       }
       sum.textContent=fmt(total);
       if(list){

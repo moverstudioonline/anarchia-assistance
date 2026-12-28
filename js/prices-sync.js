@@ -17,7 +17,8 @@
       var before = v.slice(Math.max(0, m.index - 8), m.index);
       var after = v.slice(m.index + m[0].length, m.index + m[0].length + 10);
       var kind = 'fixed';
-      if (/мин\.?\s*$/i.test(before) || /min\.?\s*€?\s*$/i.test(before)) kind = 'min';
+      if (/мин\.?\s*$/i.test(before) || /min\.?\s*€?\s*$/i.test(before)
+          || /^\s*€?\s*(?:мин|min)\.?/i.test(after)) kind = 'min';
       else if (/^\s*€?\s*\/(км|km)/i.test(after)) kind = 'perKm';
       else if (/^\s*%/.test(after)) kind = 'percent';
       out.push({ value: parseFloat(m[0].replace(',', '.')), kind: kind });
@@ -25,25 +26,54 @@
     return out;
   }
 
-  // Същите твърди правила като панела: 0, огромни суми, лева и
-  // двусмисленото 1.500 не стигат до посетителя.
-  function validPrice(value) {
+  // Същите твърди правила като панела, по вид на полето: „80 € мин.“
+  // в поле за ставка не е обикновена сума, а голо „80“ там удря тавана
+  // 20 €/км. Ставка + минимум се четат по маркерите, не по реда —
+  // „мин. 80 € 1,50 €/км“ дава ставка 1,50 и минимум 80.
+  // Връща числата в каноничен ред или null при невалидна стойност.
+  function parseSharedPrice(key, value) {
     var v = String(value || '').trim();
-    if (!v || v.length > 40 || /[\r\n]/.test(v)) return false;
-    if (/(лв\.?|BGN|лев)/i.test(v)) return false;
-    if (/\d\.\d{3}(?!\d)/.test(v)) return false;
-    // „1 500“ се цепи на 1 и 500 и заобикаля таваните — невалидно.
-    if (/\d\s+\d/.test(v)) return false;
-    if (/\d[.,]\d+[.,]/.test(v) || /\d\s*[-–—]\s*\d/.test(v)) return false;
+    if (!v || v.length > 40 || /[\r\n]/.test(v)) return null;
+    if (/(лв\.?|BGN|лев)/i.test(v)) return null;
+    if (/\d\.\d{3}(?!\d)/.test(v)) return null;
+    if (/\d\s+\d/.test(v)) return null;
+    if (/\d[.,]\d+[.,]/.test(v) || /\d\s*[-–—]\s*\d/.test(v)) return null;
     var numbers = parseNumbers(v);
-    if (!numbers.length) return false;
-    return numbers.every(function (n) {
+    if (!numbers.length) return null;
+    var isBand = /^(price_p2000|price_p2500|price_p3000|price_pover)$/.test(key);
+    var isMixed = /^(price_jump|price_fuel|price_tire)$/.test(key);
+    var hasMin = /(?:мин|min)\.?/i.test(v);
+    var canonical = numbers;
+    if (isBand) {
+      if (numbers.length === 1) {
+        if (hasMin) return null; // минимум в поле за ставка
+        canonical = [{ value: numbers[0].value, kind: 'perKm' }];
+      } else if (numbers.length === 2) {
+        if (!hasMin) return null;
+        var rate = numbers.filter(function (n) { return n.kind === 'perKm'; })[0]
+          || numbers.filter(function (n) { return n.kind !== 'min'; })[0];
+        var min = numbers.filter(function (n) { return n.kind === 'min'; })[0]
+          || numbers.filter(function (n) { return n !== rate; })[0];
+        if (!rate || !min || rate === min) return null;
+        canonical = [
+          { value: rate.value, kind: 'perKm' },
+          { value: min.value, kind: 'min' }
+        ];
+      } else return null;
+    } else if (isMixed) {
+      if (hasMin || numbers.length > 2) return null;
+    } else {
+      if (hasMin || numbers.length !== 1) return null;
+      if (key === 'price_night') canonical = [{ value: numbers[0].value, kind: 'percent' }];
+    }
+    var ok = canonical.every(function (n) {
       if (!(n.value > 0)) return false;
       if (n.kind === 'perKm') return n.value <= 20;
       if (n.kind === 'min') return n.value <= 2000;
       if (n.kind === 'percent') return n.value <= 200;
       return n.value <= 5000;
     });
+    return ok ? canonical : null;
   }
 
   function normalizePhone(text) {
@@ -108,14 +138,33 @@
     });
   }
 
+  // Етикет на калкулаторна добавка: сменя се само цената/процентът,
+  // не другите числа в текста („up to 2 t — €150“, „22:00 (+30%)“,
+  // турското „(+%30)“).
+  function replaceExtraLabel(text, calcKey, value) {
+    var formatted = formatNumber(value, value % 1 ? '1.50' : '70');
+    var out = String(text);
+    if (calcKey === 'night') {
+      if (/\+\s*%\s*\d/.test(out)) {
+        return out.replace(/(\+\s*%\s*)\d+(?:[.,]\d+)?/, '$1' + formatted);
+      }
+      return out.replace(/(\+\s*)\d+(?:[.,]\d+)?(\s*%)/, '$1' + formatted + '$2');
+    }
+    if (/€\s*\d/.test(out)) {
+      return out.replace(/(€\s*)\d+(?:[.,]\d+)?/, '$1' + formatted);
+    }
+    return out.replace(/\d+(?:[.,]\d+)?(?=\s*€)/, formatted);
+  }
+
   function applyPrices(fields) {
     if (!fields || typeof fields !== 'object') return;
     if (typeof fields.phone === 'string') applyPhone(fields.phone);
 
     var clean = {};
     Object.keys(fields).forEach(function (key) {
-      if (/^price_[a-z0-9_]+$/.test(key) && typeof fields[key] === 'string' && validPrice(fields[key])) {
-        clean[key] = parseNumbers(fields[key]);
+      if (/^price_[a-z0-9_]+$/.test(key) && typeof fields[key] === 'string') {
+        var parsed = parseSharedPrice(key, fields[key]);
+        if (parsed) clean[key] = parsed;
       }
     });
 
@@ -190,18 +239,13 @@
       else input.dataset.price = value;
       var label = input.closest('label');
       var span = label && label.querySelector('span');
-      if (span) {
-        var next = replaceNumbers(span.textContent, [value]);
-        if (next !== null) span.textContent = next;
-      }
+      if (span) span.textContent = replaceExtraLabel(span.textContent, input.dataset.calcKey, value);
       if (input.dataset.label) {
-        var nextLabel = replaceNumbers(input.dataset.label, [value]);
-        if (nextLabel !== null) input.dataset.label = nextLabel;
+        input.dataset.label = replaceExtraLabel(input.dataset.label, input.dataset.calcKey, value);
       }
       var box = input.closest('[data-calc]');
       if (box && input.dataset.calcKey === 'night' && box.dataset.labelNight) {
-        var nextNight = replaceNumbers(box.dataset.labelNight, [value]);
-        if (nextNight !== null) box.dataset.labelNight = nextNight;
+        box.dataset.labelNight = replaceExtraLabel(box.dataset.labelNight, 'night', value);
       }
     });
 
