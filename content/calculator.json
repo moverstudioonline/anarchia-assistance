@@ -1,0 +1,16 @@
+{
+  "lightPerKm": 1.0,
+  "lightMin": 50,
+  "midPerKm": 1.05,
+  "midMin": 55,
+  "heavyPerKm": 1.15,
+  "heavyMin": 60,
+  "servicePerKm": 0.8,
+  "serviceMin": 30,
+  "noHook": 5,
+  "tire": 20,
+  "delayHour": 15,
+  "heavyAccident": 75,
+  "ditch": 75,
+  "nightPercent": 30
+}
