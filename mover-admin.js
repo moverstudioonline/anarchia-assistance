@@ -13,10 +13,12 @@ const MOVER_BASE = (() => {
 })();
 
 let currentEditingElement = null;
-// Публично демо без парола (#admin-demo): панелът се отваря за проба,
-// но нищо не се записва на сървъра — промените живеят само в браузъра
-// на посетителя (sessionStorage). Истинският вход е #admin с парола.
-let isDemoMode = window.location.hash === '#admin-demo';
+// Публично демо без парола (#admin-demo) има само сайтът на MOVER Studio:
+// включва се изрично с data-demo="on" на script тага. Клиентските сайтове
+// нямат демо — #admin-demo при тях не прави нищо. Истинският вход е
+// #admin с парола.
+const MOVER_DEMO_ENABLED = document.currentScript?.dataset?.demo === 'on';
+let isDemoMode = MOVER_DEMO_ENABLED && window.location.hash === '#admin-demo';
 let isAdmin = window.location.hash === '#admin' || isDemoMode;
 const MOVER_DEMO_KEY = 'mover_demo_content';
 
@@ -1262,6 +1264,15 @@ function closeModal() {
     currentEditingElement = null;
 }
 
+// Esc затваря най-горния модал и изхвърля незаписаното, както клик отвън.
+document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    const modals = document.querySelectorAll('.mover-modal');
+    if (!modals.length) return;
+    modals[modals.length - 1].remove();
+    if (modals.length === 1) currentEditingElement = null;
+});
+
 // ---------- Добавяне на секция ----------
 
 let insertBeforeEl = null;
@@ -1785,7 +1796,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 window.addEventListener('hashchange', () => {
     // Смяна на режима след зареждане: презареждането дава чисто състояние
     // (демо -> #admin показва входа с парола, #admin -> демо влиза в проба).
-    if (window.location.hash === '#admin-demo' && !isDemoMode) {
+    if (MOVER_DEMO_ENABLED && window.location.hash === '#admin-demo' && !isDemoMode) {
         window.location.reload();
         return;
     }
