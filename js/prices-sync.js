@@ -32,6 +32,9 @@
     if (!v || v.length > 40 || /[\r\n]/.test(v)) return false;
     if (/(лв\.?|BGN|лев)/i.test(v)) return false;
     if (/\d\.\d{3}(?!\d)/.test(v)) return false;
+    // „1 500“ се цепи на 1 и 500 и заобикаля таваните — невалидно.
+    if (/\d\s+\d/.test(v)) return false;
+    if (/\d[.,]\d+[.,]/.test(v) || /\d\s*[-–—]\s*\d/.test(v)) return false;
     var numbers = parseNumbers(v);
     if (!numbers.length) return false;
     return numbers.every(function (n) {
@@ -79,6 +82,14 @@
     document.querySelectorAll('a[href^="tel:"]').forEach(function (a) { a.href = 'tel:' + digits; });
     document.querySelectorAll('a[href^="sms:"]').forEach(function (a) {
       a.href = a.href.replace(/^sms:[^?&]*/, 'sms:' + digits);
+    });
+    // GPS съобщенията при неуспех носят номера в data атрибути.
+    document.querySelectorAll('[data-nogps], [data-fail]').forEach(function (el) {
+      ['nogps', 'fail'].forEach(function (attr) {
+        if (el.dataset[attr]) {
+          el.dataset[attr] = el.dataset[attr].replace(/\b08\d{2} \d{2} \d{2} \d{2}\b/g, display.trim());
+        }
+      });
     });
     // Видимият номер в текста (български мобилен формат).
     var walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
@@ -129,12 +140,27 @@
         var existing = parseNumbers(el.textContent);
         if (existing.length === 2) values = [values[0], existing[1].value];
       }
-      var next = replaceNumbers(el.textContent, values);
-      if (next !== null) el.textContent = next;
       if (isOption) {
-        el.dataset.rate = numbers[0].value;
-        var min = numbers.filter(function (n) { return n.kind === 'min'; })[0];
-        if (min) el.dataset.min = min.value;
+        // Етикетът носи и теглото („Up to 2000 kg · €1.50/km (min. €70)“):
+        // сменят се само ставката и минимумът, не всички числа по ред.
+        var rate = numbers[0].value;
+        var minItem = numbers.filter(function (n) { return n.kind === 'min'; })[0];
+        var minValue = minItem ? minItem.value : parseFloat(el.dataset.min);
+        var label = el.textContent;
+        label = label.replace(/(€\s*)\d+(?:[.,]\d+)?(\s*\/(?:км|km))/i,
+          '$1' + formatNumber(rate, '1.50') + '$2');
+        label = label.replace(/\d+(?:[.,]\d+)?(\s*€\s*\/(?:км|km))/i,
+          formatNumber(rate, '1,50') + '$1');
+        if (isFinite(minValue)) {
+          var minText = formatNumber(minValue, minValue % 1 ? '1.50' : '70');
+          label = label.replace(/((?:мин|min)\.?\s*€?\s*)\d+(?:[.,]\d+)?/i, '$1' + minText);
+          el.dataset.min = minValue;
+        }
+        el.textContent = label;
+        el.dataset.rate = rate;
+      } else {
+        var next = replaceNumbers(el.textContent, values);
+        if (next !== null) el.textContent = next;
       }
     });
 
@@ -177,6 +203,41 @@
         var nextNight = replaceNumbers(box.dataset.labelNight, [value]);
         if (nextNight !== null) box.dataset.labelNight = nextNight;
       }
+    });
+
+    // FAQ споменавания на цени: нощна тарифа, примери с изчисление
+    // („80 × 2 × 1,50 € = 240 €“), минимум и отделни услуги.
+    document.querySelectorAll('[data-faq-price]').forEach(function (el) {
+      var nums = clean[el.dataset.faqPrice];
+      if (!nums) return;
+      var tokens = el.textContent.match(/-?\d+(?:[.,]\d+)?/g) || [];
+      var vals = nums.map(function (n) { return n.value; });
+      if (tokens.length !== vals.length) {
+        vals = nums.filter(function (n) { return n.kind !== 'min'; })
+          .map(function (n) { return n.value; });
+      }
+      var nextFaq = replaceNumbers(el.textContent, vals);
+      if (nextFaq !== null) el.textContent = nextFaq;
+    });
+    document.querySelectorAll('[data-faq-example]').forEach(function (el) {
+      var nums = clean[el.dataset.faqExample];
+      if (!nums || !nums.length) return;
+      var rateItem = nums.filter(function (n) { return n.kind === 'perKm'; })[0] || nums[0];
+      var minItem2 = nums.filter(function (n) { return n.kind === 'min'; })[0];
+      var minVal = minItem2 ? minItem2.value : parseFloat(el.dataset.faqMin) || 0;
+      var km = parseFloat(el.dataset.faqKm) || 0;
+      if (!km || !(rateItem.value > 0)) return;
+      var total = Math.max(km * 2 * rateItem.value, minVal);
+      el.textContent = km + ' × 2 × ' + formatNumber(rateItem.value, '1,50') + ' € = '
+        + formatNumber(total, total % 1 ? '1,50' : '70') + ' €';
+    });
+    document.querySelectorAll('[data-faq-min]:not([data-faq-example])').forEach(function (el) {
+      var nums = clean[el.dataset.faqMin];
+      if (!nums) return;
+      var minItem3 = nums.filter(function (n) { return n.kind === 'min'; })[0];
+      if (!minItem3) return;
+      var nextMin = replaceNumbers(el.textContent, [minItem3.value]);
+      if (nextMin !== null) el.textContent = nextMin;
     });
 
     // Преизчисляване с новите ставки.

@@ -46,12 +46,21 @@ const MOVER_SHARED_KEY = /^(phone|price_[a-z0-9_]+)$/;
 function moverPhoneError(value) {
     const v = String(value || '').trim();
     if (!v) return 'Телефонът не може да е празен.';
-    if (/[A-Za-zА-Яа-яЁё]/.test(v)) return 'Телефонът може да съдържа само цифри, интервали и +.';
-    if (/[^\d+\s\-()]/.test(v)) return 'Телефонът може да съдържа само цифри, интервали и +.';
+    if (/[A-Za-zА-Яа-яЁё]/.test(v)) return 'Телефонът може да съдържа само цифри, интервали, +, тире и скоби.';
+    if (/[^\d+\s\-()]/.test(v)) return 'Телефонът може да съдържа само цифри, интервали, +, тире и скоби.';
     const compact = v.replace(/[\s\-()]/g, '');
     if ((compact.startsWith('+') && !compact.startsWith('+359'))
             || (compact.startsWith('00') && !compact.startsWith('00359'))) {
         return 'Въведи български номер, например 0882 59 51 35.';
+    }
+    // Дължината се казва точно: твърде дълъг номер не е „непълен“.
+    let subscriber = null;
+    if (compact.startsWith('+359')) subscriber = compact.slice(4);
+    else if (compact.startsWith('00359')) subscriber = compact.slice(5);
+    else if (compact.startsWith('359') && compact.length >= 11) subscriber = compact.slice(3);
+    else if (compact.startsWith('0')) subscriber = compact.slice(1);
+    if (subscriber !== null && subscriber.length > 9) {
+        return 'Номерът е твърде дълъг. Въведи български номер, например 0882 59 51 35.';
     }
     if (!moverNormalizePhone(v)) return 'Телефонът изглежда непълен. Провери номера.';
     return '';
@@ -70,7 +79,21 @@ function moverPriceError(key, value, oldValue) {
     // 1.500 в България се чете и като хиляда и петстотин, и като 1,50 —
     // двусмисленото се отказва, десетичният знак е запетая.
     if (/\d\.\d{3}(?!\d)/.test(v)) return 'Използвай запетая за десетичните знаци, например 1,50.';
+    // „1 500“ не е цена: интервал вътре в числото се отказва, иначе
+    // проверката го цепи на 1 и 500, а калкулаторът го чете като 1500.
+    if (/\d\s+\d/.test(v)) return 'Пиши числото без интервал, например 1,50 €/км.';
+    // „1,5,0“ и „1,50-2,00“ са грешен формат, не „цена под нула“.
+    if (/\d[.,]\d+[.,]/.test(v) || /\d\s*[-–—]\s*\d/.test(v)) {
+        return 'Пиши една цена, например 1,50 €/км.';
+    }
     const numbers = moverPriceNumbers(v);
+    // Очакван брой числа по поле: ставка+минимум или фиксирана+ставка
+    // са две, останалите цени са едно число.
+    const maxNumbers = /^(price_p2000|price_p2500|price_p3000|price_pover|price_jump|price_fuel|price_tire)$/.test(key) ? 2
+        : /^price_[a-z0-9_]+$/.test(key) ? 1 : 0;
+    if (maxNumbers && numbers.length > maxNumbers) {
+        return 'Пиши една цена, например 1,50 €/км.';
+    }
     const oldNum = moverParseNumber(oldValue);
     if (!numbers.length) {
         return Number.isFinite(oldNum) ? 'Цената трябва да съдържа число, например „1,50 €/км“.' : '';
@@ -104,6 +127,39 @@ function moverPriceNumbers(text) {
     return out;
 }
 
+// Канонична форма на цената: „+1,50“, „от 1,50“ и голо „1,80“ в поле
+// „1,50 €/км“ стават „1,80 €/км“ — единицата не се губи. Числата се
+// слагат в шаблона на старата стойност (или в стандартния шаблон по
+// ключ), когато броят им съвпада; иначе стойността остава както е
+// написана (напр. добавен минимум „1,80 €/км мин. 80 €“).
+const MOVER_PRICE_TEMPLATES = {
+    price_p2000: '1,50 €/км', price_p2500: '2,00 €/км',
+    price_p3000: '2,00 €/км', price_pover: '3,00 €/км',
+    price_ditch: 'от 100 €', price_flipditch: 'от 150 €',
+    price_fliproad: 'от 100 €', price_load: 'от 100 €',
+    price_crane2: '150 €', price_craneover: '200 €',
+    price_hook: '20 €', price_dollies: '30 €/бр',
+    price_jump: '30 € + 1,50 €/км',
+    price_fuel: 'цената на горивото + 1,50 €/км',
+    price_tire: '30 €/бр + 1,50 €/км',
+    price_night: '+30%', price_delay: '40 €/час'
+};
+
+function moverNormalizePrice(key, value, oldValue) {
+    const v = String(value || '').trim().replace(/\s+/g, ' ');
+    const numbers = moverPriceNumbers(v);
+    if (!numbers.length) return v;
+    const template = (oldValue && moverPriceNumbers(oldValue).length === numbers.length)
+        ? String(oldValue).trim() : MOVER_PRICE_TEMPLATES[key];
+    if (!template || moverPriceNumbers(template).length !== numbers.length) return v;
+    let i = 0;
+    return template.replace(/-?\d+(?:[.,]\d+)?/g, (token) => {
+        const num = numbers[i++].value;
+        const decimals = /[.,]\d/.test(token) || num % 1 ? 2 : 0;
+        return num.toFixed(decimals).replace('.', ',');
+    });
+}
+
 function moverValidSharedFields(fields) {
     const clean = {};
     if (!fields || typeof fields !== 'object') return clean;
@@ -112,7 +168,7 @@ function moverValidSharedFields(fields) {
         const v = value.trim();
         if (!v || v.length > 40) return;
         if (key === 'phone') { if (!moverPhoneError(v)) clean[key] = v; return; }
-        if (!moverPriceError(key, v, '1 €')) clean[key] = v;
+        if (!moverPriceError(key, v, '1 €')) clean[key] = moverNormalizePrice(key, v, '');
     });
     return clean;
 }
@@ -208,8 +264,11 @@ function renderFields(fields) {
     document.querySelectorAll('[data-mover-field]').forEach(el => {
         const key = el.dataset.moverField;
         if (fields[key]) {
-            el.textContent = fields[key];
-            moverSyncFieldSideEffects(key, fields[key]);
+            const value = key.startsWith('price_')
+                ? moverNormalizePrice(key, fields[key], el.textContent.replace('✏️', '').trim())
+                : fields[key];
+            el.textContent = value;
+            moverSyncFieldSideEffects(key, value);
         }
     });
 }
@@ -239,8 +298,46 @@ function moverNormalizePhone(text) {
 }
 
 function moverParseNumber(text) {
-    const m = String(text).replace(/\s/g, '').match(/-?\d+(?:[.,]\d+)?/);
+    const m = String(text).match(/-?\d+(?:[.,]\d+)?/);
     return m ? parseFloat(m[0].replace(',', '.')) : NaN;
+}
+
+// FAQ споменавания на цени (маркери data-faq-price / data-faq-example /
+// data-faq-min) следват споделената цена и на страниците с панел.
+function moverSyncFaqPrices(key, text) {
+    const numbers = moverPriceNumbers(text);
+    if (!numbers.length) return;
+    const fmt = (num, decimals) => num.toFixed(decimals).replace('.', ',');
+    document.querySelectorAll('[data-faq-price="' + key + '"]').forEach(el => {
+        const tokens = el.textContent.match(/-?\d+(?:[.,]\d+)?/g) || [];
+        let values = numbers.map(n => n.value);
+        if (tokens.length !== values.length) {
+            values = numbers.filter(n => n.kind !== 'min').map(n => n.value);
+        }
+        if (tokens.length !== values.length) return;
+        let i = 0;
+        el.textContent = el.textContent.replace(/-?\d+(?:[.,]\d+)?/g, (token) => {
+            const num = values[i++];
+            return fmt(num, /[.,]\d/.test(token) || num % 1 ? 2 : 0);
+        });
+    });
+    document.querySelectorAll('[data-faq-example="' + key + '"]').forEach(el => {
+        const rate = (numbers.find(n => n.kind === 'perKm') || numbers[0]).value;
+        const minItem = numbers.find(n => n.kind === 'min');
+        const min = minItem ? minItem.value : parseFloat(el.dataset.faqMin) || 0;
+        const km = parseFloat(el.dataset.faqKm) || 0;
+        if (!km || !(rate > 0)) return;
+        const total = Math.max(km * 2 * rate, min);
+        el.textContent = km + ' × 2 × ' + fmt(rate, 2) + ' € = '
+            + fmt(total, total % 1 ? 2 : 0) + ' €';
+    });
+    const minItem = numbers.find(n => n.kind === 'min');
+    if (minItem) {
+        document.querySelectorAll('[data-faq-min="' + key + '"]:not([data-faq-example])').forEach(el => {
+            el.textContent = el.textContent.replace(/-?\d+(?:[.,]\d+)?/,
+                fmt(minItem.value, minItem.value % 1 ? 2 : 0));
+        });
+    }
 }
 
 function moverSyncFieldSideEffects(key, value) {
@@ -253,8 +350,31 @@ function moverSyncFieldSideEffects(key, value) {
         document.querySelectorAll('a[href^="sms:"]').forEach(a => {
             a.href = a.href.replace(/^sms:[^?&]*/, 'sms:' + digits);
         });
+        // Видимият номер в текста и GPS съобщенията следват новия номер.
+        const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT, {
+            acceptNode: (node) => {
+                const tag = node.parentElement && node.parentElement.tagName;
+                return (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'TEXTAREA')
+                    ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+            }
+        });
+        const nodes = [];
+        while (walker.nextNode()) nodes.push(walker.currentNode);
+        nodes.forEach(node => {
+            if (/\b08\d{2} \d{2} \d{2} \d{2}\b/.test(node.nodeValue)) {
+                node.nodeValue = node.nodeValue.replace(/\b08\d{2} \d{2} \d{2} \d{2}\b/g, text);
+            }
+        });
+        document.querySelectorAll('[data-nogps], [data-fail]').forEach(el => {
+            ['nogps', 'fail'].forEach(attr => {
+                if (el.dataset[attr]) {
+                    el.dataset[attr] = el.dataset[attr].replace(/\b08\d{2} \d{2} \d{2} \d{2}\b/g, text);
+                }
+            });
+        });
         return;
     }
+    moverSyncFaqPrices(key, text);
     const bandIndex = { price_p2000: 0, price_p2500: 1, price_p3000: 2, price_pover: 3 }[key];
     const extraKey = {
         price_ditch: 'ditch', price_flipditch: 'flipditch', price_fliproad: 'fliproad',
@@ -847,6 +967,12 @@ function openFieldModal(button) {
     const element = wrapper ? wrapper.querySelector('[data-mover-field]') : button.closest('[data-mover-field]');
     if (!element) return;
     currentEditingElement = element;
+    const fieldKey = element.dataset.moverField || '';
+    const hint = fieldKey === 'phone'
+        ? 'Български номер, например 0882 59 51 35.'
+        : fieldKey.startsWith('price_')
+            ? 'Цена в евро, десетичните със запетая, например 1,50 €/км.'
+            : '';
     const modal = document.createElement('div');
     modal.className = 'mover-modal';
     modal.onclick = closeModalOnOverlay;
@@ -854,12 +980,15 @@ function openFieldModal(button) {
         <div class="mover-modal-content">
             <h2>Редакция</h2>
             <input type="text" id="mover-edit-input" class="mover-edit-input">
+            ${hint ? '<p class="mover-field-hint"></p>' : ''}
             <div class="mover-modal-buttons">
                 <button type="button" data-mover-action="save-field" class="mover-btn-save">Запази</button>
                 <button type="button" data-mover-action="close-modal" class="mover-btn-cancel">Отказ</button>
             </div>
         </div>`;
     document.body.appendChild(modal);
+    const hintEl = modal.querySelector('.mover-field-hint');
+    if (hintEl) hintEl.textContent = hint;
     const input = document.getElementById('mover-edit-input');
     input.addEventListener('paste', (event) => {
         const text = event.clipboardData?.getData('text') || '';
@@ -902,6 +1031,13 @@ function saveFieldEdit() {
     if (key.startsWith('price_')) {
         const priceError = moverPriceError(key, value, oldValue);
         if (priceError) { showToast(priceError, 'error'); input.focus(); return; }
+        // „+1,50“ / „от 1,50“ / нощно „30“ стават каноничната форма
+        // с единицата на полето, преди потвърждение и запис.
+        const normalized = moverNormalizePrice(key, value, oldValue);
+        if (normalized !== value) {
+            input.value = normalized;
+            return saveFieldEditNormalized(element, key, normalized, oldValue);
+        }
         const newNum = moverParseNumber(value);
         const oldNum = moverParseNumber(oldValue);
         // Голяма промяна (>50%) иска потвърждение — защита от грешка при писане.
@@ -913,6 +1049,20 @@ function saveFieldEdit() {
                 { keepExisting: true });
             return;
         }
+    }
+    applyFieldEdit(element, key, value);
+}
+
+function saveFieldEditNormalized(element, key, value, oldValue) {
+    const newNum = moverParseNumber(value);
+    const oldNum = moverParseNumber(oldValue);
+    if (Number.isFinite(oldNum) && oldNum > 0 && Number.isFinite(newNum)
+            && Math.abs(newNum - oldNum) / oldNum > 0.5) {
+        moverConfirm(
+            'Цената се променя от „' + oldValue + '“ на „' + value + '“. Сигурен ли си?',
+            () => applyFieldEdit(element, key, value),
+            { keepExisting: true });
+        return;
     }
     applyFieldEdit(element, key, value);
 }

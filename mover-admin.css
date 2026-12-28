@@ -462,6 +462,11 @@ body.mover-edit-active .mover-item-delete {
     font-size: 12px;
     border-radius: 999px;
 }
+.mover-field-hint {
+    margin: 8px 0 0;
+    font-size: 13px;
+    color: #475569;
+}
 .mover-edit-input {
     width: 100%;
     padding: 10px;

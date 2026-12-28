@@ -60,16 +60,16 @@
     btn.addEventListener('click',function(e){
       e.preventDefault();
       var label=btn.dataset.label||btn.textContent;
-      if(!navigator.geolocation){alert(btn.dataset.nogps||'GPS is not supported. Call 0882 59 51 35.');return;}
+      if(!navigator.geolocation){alert(btn.dataset.nogps||'GPS is not supported. Call us.');return;}
       btn.textContent='📍 …';
       navigator.geolocation.getCurrentPosition(function(pos){
         var lat=pos.coords.latitude.toFixed(6),lon=pos.coords.longitude.toFixed(6);
         var text=(btn.dataset.sms||'I am here: ')+'https://www.google.com/maps?q='+lat+','+lon;
         var tel=document.querySelector('a[href^="tel:"]');
-        var num=tel?tel.getAttribute('href').slice(4):'+359882595135';
+        var num=tel?tel.getAttribute('href').slice(4):'';
         window.location.href='sms:'+num+'?&body='+encodeURIComponent(text);
         btn.textContent=label;
-      },function(){alert(btn.dataset.fail||'Location failed. Call 0882 59 51 35.');btn.textContent=label;},{timeout:10000});
+      },function(){alert(btn.dataset.fail||'Location failed. Call us.');btn.textContent=label;},{timeout:10000});
     });
   });
 })();
