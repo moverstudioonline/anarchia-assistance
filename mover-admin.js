@@ -83,7 +83,7 @@ function moverPriceError(key, value, oldValue) {
     if (/(\$|USD|долар)/i.test(v)) return 'Цените са в евро, например 1,50 €/км.';
     // 1.500 в България се чете и като хиляда и петстотин, и като 1,50 —
     // двусмисленото се отказва, десетичният знак е запетая.
-    if (/\d\.\d{3}(?!\d)/.test(v)) return 'Използвай запетая за десетичните знаци, например 1,50.';
+    if (/\d\.\d{3}(?!\d)/.test(v) || /(?:^|[^\d])[.,]\d{3}(?!\d)/.test(v)) return 'Използвай запетая за десетичните знаци, например 1,50.';
     // „1 500“ не е цена: интервал вътре в числото се отказва, иначе
     // проверката го цепи на 1 и 500, а калкулаторът го чете като 1500.
     if (/\d\s+\d/.test(v)) return 'Пиши числото без интервал, например 1,50 €/км.';
@@ -170,7 +170,7 @@ function moverPriceError(key, value, oldValue) {
 // дава perKm 1,50 и min 80; „30 € + 1,50 €/км“ дава fixed 30 и perKm 1,50.
 function moverPriceNumbers(text) {
     const out = [];
-    const re = /-?\d+(?:[.,]\d+)?/g;
+    const re = /-?(?:\d+(?:[.,]\d+)?|[.,]\d+)/g; // „.5“/„,5“ = 0,50, не 5
     let m;
     const v = String(text || '');
     while ((m = re.exec(v)) !== null) {
@@ -372,7 +372,7 @@ function moverNormalizePhone(text) {
 }
 
 function moverParseNumber(text) {
-    const m = String(text).match(/-?\d+(?:[.,]\d+)?/);
+    const m = String(text).match(/-?(?:\d+(?:[.,]\d+)?|[.,]\d+)/);
     return m ? parseFloat(m[0].replace(',', '.')) : NaN;
 }
 

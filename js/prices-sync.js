@@ -12,7 +12,7 @@
   var decimal = lang === 'en' ? '.' : ',';
 
   function parseNumbers(text) {
-    var out = [], re = /-?\d+(?:[.,]\d+)?/g, m, v = String(text || '');
+    var out = [], re = /-?(?:\d+(?:[.,]\d+)?|[.,]\d+)/g, m, v = String(text || '');
     while ((m = re.exec(v)) !== null) {
       var before = v.slice(Math.max(0, m.index - 8), m.index);
       var after = v.slice(m.index + m[0].length, m.index + m[0].length + 10);
@@ -39,7 +39,7 @@
     // Стотинки и долари не се превръщат мълчаливо в евро.
     if (/(стотинк|ст\.)/i.test(v)) return null;
     if (/(\$|USD|долар)/i.test(v)) return null;
-    if (/\d\.\d{3}(?!\d)/.test(v)) return null;
+    if (/\d\.\d{3}(?!\d)/.test(v) || /(?:^|[^\d])[.,]\d{3}(?!\d)/.test(v)) return null;
     if (/\d\s+\d/.test(v)) return null;
     if (/\d[.,]\d+[.,]/.test(v) || /\d\s*[-–—]\s*\d/.test(v)) return null;
     var numbers = parseNumbers(v);
@@ -80,7 +80,7 @@
     }
     var ok = canonical.every(function (n) {
       if (!(n.value > 0)) return false;
-      if (n.kind === 'perKm') return n.value <= 20;
+      if (n.kind === 'perKm') return n.value >= 0.5 && n.value <= 20; // подът като в панела
       if (n.kind === 'min') return n.value <= 2000;
       if (n.kind === 'percent') return n.value <= 200;
       return n.value <= 5000;

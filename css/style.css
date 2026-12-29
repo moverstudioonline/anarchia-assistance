@@ -124,7 +124,6 @@ footer .wrap{grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr))}
 .calc select,.calc input{min-width:0}
 .calc .check span{min-width:0}
 .calc .result .sum{overflow-wrap:anywhere}
-.calc .result .sum.long{font-size:1.5rem}
 .calc .breakdown li span:first-child{min-width:0}
 .calc .breakdown li span:last-child{white-space:normal;text-align:right}
 .tablewrap{overflow-x:auto}
