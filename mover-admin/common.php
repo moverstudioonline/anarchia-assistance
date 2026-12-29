@@ -284,33 +284,178 @@ function mover_sync_amp($html, $changed, $priceKeys) {
     }
     return $html;
 }
-function mover_sync_llms($text, $changed, $oldShared = []) {
-    // Котви: текстът непосредствено преди цената в llms редовете.
-    // Сменяме само ако след котвата стои точно старата стойност.
-    $anchors = [
-        'price_p2000' => ['До 2000 кг: ', 'Репатриране МПС до 2000 кг: '],
-        'price_p2500' => ['До 2500 кг: ', 'Репатриране МПС до 2500 кг: '],
-        'price_p3000' => ['До 3000 кг: ', 'Репатриране МПС до 3000 кг: '],
-        'price_pover' => ['Над 3000 кг: ', 'Репатриране МПС над 3000 кг: '],
-        'price_ditch' => ['Вадене от канавка/дере: ', 'Вадене от канавка / дере: '],
-        'price_flipditch' => ['обърнато МПС от канавка/дере: ', 'Вадене на обърнато МПС от канавка / дере: '],
-        'price_fliproad' => ['обърнато МПС от асфалт: ', 'Обърнато МПС от асфалт: '],
-        'price_load' => ['Товаро-разтоварни дейности след ПТП: ', 'Товаро-разтоварни дейности: '],
-        'price_crane2' => ['до 2 т — ', 'Товарене с кран (паяк) до 2 т: '],
-        'price_craneover' => ['над 2 т — ', 'Товарене с кран (паяк) над 2 т: '],
-        'price_hook' => ['Липсваща кука: '],
-        'price_dollies' => ['помощни колички: ', 'Помощни колички: '],
-        'price_jump' => ['Подаване на ток: '],
-        'price_fuel' => ['доставка на гориво: ', 'Доставка на гориво: '],
-        'price_tire' => ['смяна на гума: ', 'Смяна на гума: '],
-        'price_night' => ['Нощна тарифа 22:00–07:00: ', 'нощна тарифа '],
-        'price_delay' => ['Забавяне: '],
+// Имена на услугите за llms редовете — свободни варианти, не точна
+// котва: редът може да е пренаписан („За кола до 2000 кг взимаме
+// 1,50 евро на километър“), стига услугата да се разпознава по име.
+// По-конкретните варианти са първи; при застъпване печели по-дългото
+// и по-конкретно съвпадение (обърнато от канавка срещу канавка).
+function mover_llms_service_patterns() {
+    return [
+        'price_p2000' => ['до\s*2000\s*кг', '2000\s*кг'],
+        'price_p2500' => ['до\s*2500\s*кг', '2500\s*кг'],
+        'price_p3000' => ['до\s*3000\s*кг', '3000\s*кг'],
+        'price_pover' => ['над\s*3000\s*кг'],
+        'price_flipditch' => ['(?:вадене\s+на\s+)?обърнат\w*[^;,]{0,40}?канавк\w*(?:\s*/\s*дере)?',
+            'обърнат\w*[^;,]{0,20}?дере\w*'],
+        'price_fliproad' => ['(?:вадене\s+на\s+)?обърнат\w*[^;,]{0,40}?асфалт\w*'],
+        'price_ditch' => ['вадене\s+от\s+канавк\w*(?:\s*/\s*дере)?',
+            'канавк\w*(?:\s*/\s*дере)?'],
+        'price_load' => ['товаро[-\s]?разтоварн\w*(?:\s+дейности)?', 'разтоварване\w*'],
+        'price_crane2' => ['кран\w*[^;,]{0,30}?до\s*2\s*т(?:она)?\b', 'до\s*2\s*т(?:она)?\b'],
+        'price_craneover' => ['кран\w*[^;,]{0,30}?над\s*2\s*т(?:она)?\b', 'над\s*2\s*т(?:она)?\b'],
+        'price_hook' => ['липсващ\w*\s+кука\w*', 'кука\w*'],
+        'price_dollies' => ['помощн\w*\s+количк\w*', 'количк\w*'],
+        'price_jump' => ['подаване\s+на\s+ток\w*', 'стартиране\s+на\s+кола\w*', '\bток\b'],
+        'price_fuel' => ['доставка\s+на\s+гориво\w*', 'гориво\w*'],
+        'price_tire' => ['смяна\s+на\s+гума\w*', 'гума\w*'],
+        'price_night' => ['нощн\w*\s+тариф\w*', 'нощем', 'през\s+нощта', 'нощ\w*'],
+        'price_delay' => ['забавяне\w*', 'закъснение\w*', 'престой\w*'],
     ];
-    foreach ($changed as $key => [$oldVal, $newVal]) {
-        foreach (($anchors[$key] ?? []) as $anchor) {
-            $text = str_replace($anchor . $oldVal, $anchor . $newVal, $text);
+}
+// Ценов израз в свободен текст: „1,50 €/км“, „€1.50 per km“,
+// „150 евро“, „от 100 €“, „30 € + 1,50 €/км“, „+30%“, „30 процента“.
+// Връща [начало, край] в байтове спрямо подадения текст или null.
+// Голо число след разделител („Кука — 20“) се приема само ако няма
+// израз с валута/процент и числото не е тегло, време или разстояние.
+function mover_llms_price_span($text) {
+    $amount = '\d+(?:[.,]\d+)?';
+    $unit = '(?:\s*/\s*(?:км|km|бр\.?|час\w*)'
+        . '|\s+(?:на|за|per)\s+(?:километър\w*|км|km|брой|час\w*))?';
+    $component = '(?:(?:€|EUR|евро)\s*' . $amount . $unit
+        . '|' . $amount . '\s*(?:€|EUR|евро)' . $unit
+        . '|[+-]?' . $amount . '\s*(?:%|процент\w*)'
+        . '|' . $amount . '\s*/\s*(?:км|km))';
+    $price = '(?:(?:цената\s+на\s+горивото|горивото\s+по\s+цена)\s*(?:\+|плюс)\s*' . $component
+        . '|(?:от\s+)?' . $component . '(?:\s*(?:\+|плюс)\s*' . $component . ')*)';
+    // Опашката „, минимум 70 €“ при лентите не е част от полето в
+    // prices.json: пази се, освен ако новата стойност носи свой минимум.
+    if (preg_match('~' . $price . '(\s*,\s*(?:минимум|мин\.?)\s*' . $component
+            . '|\s+(?:минимум|мин\.?)\s*' . $component . ')?~iu',
+            $text, $m, PREG_OFFSET_CAPTURE)) {
+        $start = $m[0][1];
+        $end = $start + strlen($m[0][0]);
+        $minTail = ($m[1][0] ?? '') !== '' ? [$m[1][1], $m[1][1] + strlen($m[1][0])] : null;
+        return [$start, $end, $minTail];
+    }
+    if (preg_match_all('~(?<![\d.,/×x])(\d+(?:[.,]\d+)?)'
+            . '(?!\s*(?:кг|т(?:она)?\b|км|km|час\w*|:|/|%|€|EUR|евро|×))~iu',
+            $text, $ms, PREG_OFFSET_CAPTURE)) {
+        foreach ($ms[1] as [$num, $pos]) {
+            $before = substr($text, 0, $pos);
+            if (preg_match('/(?:до|над|от|минимум|мин\.?)\s*$/iu', $before)) continue;
+            if (!preg_match('/[:—–\-=]\s*$/u', $before) && trim($before) !== '') continue;
+            return [$pos, $pos + strlen($num), null];
         }
     }
+    return null;
+}
+function mover_sync_llms($text, $changed, $oldShared = []) {
+    // Цената се прегенерира от полето в prices.json по име на услугата,
+    // не по точна котва + стара стойност: пренаписан ред или вече
+    // разминала се стара цена пак се обновяват. Всеки сегмент от реда
+    // принадлежи на най-конкретно разпознатата услуга в него, затова
+    // еднаквите цени на различни услуги не се развалят взаимно.
+    $patterns = mover_llms_service_patterns();
+    $knownKeys = [];
+    foreach (array_merge(array_keys($oldShared), array_keys($changed)) as $key) {
+        if (isset($patterns[$key])) $knownKeys[$key] = true;
+    }
+    $keyOrder = array_flip(array_keys($patterns));
+    $lines = explode("\n", $text);
+    foreach ($lines as &$line) {
+        // Редове с формула (примери за сметка) се преизчисляват по-долу,
+        // не се пипат като ценови редове.
+        if (strpos($line, '×') !== false) continue;
+        if (preg_match('~€\s*\+\s*[\d.,]+\s*€\s*=~u', $line)) continue;
+        $candidates = [];
+        foreach (array_keys($knownKeys) as $key) {
+            foreach ($patterns[$key] as $idx => $pattern) {
+                if (!preg_match_all('~' . $pattern . '~iu', $line, $ms, PREG_OFFSET_CAPTURE)) continue;
+                foreach ($ms[0] as [$match, $pos]) {
+                    $candidates[] = [
+                        'key' => $key, 'start' => $pos, 'end' => $pos + strlen($match),
+                        'score' => (count($patterns[$key]) - $idx) * 1000 + strlen($match)
+                            + (count($patterns) - $keyOrder[$key]),
+                    ];
+                }
+            }
+        }
+        if (!$candidates) continue;
+        usort($candidates, function ($a, $b) {
+            return $b['score'] <=> $a['score'] ?: $a['start'] <=> $b['start'];
+        });
+        $accepted = [];
+        foreach ($candidates as $cand) {
+            foreach ($accepted as $acc) {
+                if ($cand['start'] < $acc['end'] && $acc['start'] < $cand['end']) continue 2;
+            }
+            $accepted[] = $cand;
+        }
+        usort($accepted, function ($a, $b) { return $a['start'] <=> $b['start']; });
+        $edits = [];
+        foreach ($accepted as $i => $match) {
+            $key = $match['key'];
+            if (!isset($changed[$key])) continue;
+            $newVal = $changed[$key][1];
+            // Цената обикновено е след името, до следващата друга услуга
+            // или до края на сегмента (;). Същата услуга, спомената пак,
+            // не реже региона — цената може да е след второто споменаване.
+            $regionEnd = strlen($line);
+            for ($j = $i + 1; $j < count($accepted); $j++) {
+                if ($accepted[$j]['key'] !== $key) { $regionEnd = $accepted[$j]['start']; break; }
+            }
+            $semi = strpos($line, ';', $match['end']);
+            if ($semi !== false && $semi < $regionEnd) $regionEnd = $semi;
+            $span = mover_llms_price_span(substr($line, $match['end'], $regionEnd - $match['end']));
+            if ($span !== null) {
+                $span = [$span[0] + $match['end'], $span[1] + $match['end'],
+                    $span[2] === null ? null
+                        : [$span[2][0] + $match['end'], $span[2][1] + $match['end']]];
+            } else {
+                // Цена преди името („От 100 € започва ваденето от канавка“):
+                // последният ценови израз в сегмента преди името.
+                $segStart = 0;
+                $prevSemi = strrpos(substr($line, 0, $match['start']), ';');
+                if ($prevSemi !== false) $segStart = $prevSemi + 1;
+                for ($j = $i - 1; $j >= 0; $j--) {
+                    if ($accepted[$j]['key'] !== $key) {
+                        $segStart = max($segStart, $accepted[$j]['end']);
+                        break;
+                    }
+                }
+                $before = substr($line, $segStart, $match['start'] - $segStart);
+                $offset = 0;
+                while (($found = mover_llms_price_span(substr($before, $offset))) !== null) {
+                    $span = [$found[0] + $segStart + $offset, $found[1] + $segStart + $offset,
+                        $found[2] === null ? null
+                            : [$found[2][0] + $segStart + $offset, $found[2][1] + $segStart + $offset]];
+                    $offset = $found[1] + $offset;
+                    if ($offset >= strlen($before)) break;
+                }
+            }
+            if ($span === null) continue;
+            [$start, $end, $minTail] = $span;
+            // Минимумът в опашката се пази, ако новата стойност няма свой.
+            if ($minTail !== null && !preg_match('/(?:минимум|мин\.?)/iu', $newVal)) {
+                $end = $minTail[0];
+            }
+            foreach ($edits as $edit) {
+                if ($start < $edit[1] && $edit[0] < $end) continue 2;
+            }
+            // „От 90 евро започва…“ в началото на изречение пази главната буква.
+            if (preg_match('/^\p{Lu}/u', substr($line, $start, $end - $start))) {
+                $newVal = mb_strtoupper(mb_substr($newVal, 0, 1, 'UTF-8'), 'UTF-8')
+                    . mb_substr($newVal, 1, null, 'UTF-8');
+            }
+            $edits[] = [$start, $end, $newVal];
+        }
+        usort($edits, function ($a, $b) { return $b[0] <=> $a[0]; });
+        foreach ($edits as [$start, $end, $newVal]) {
+            $line = substr_replace($line, $newVal, $start, $end - $start);
+        }
+    }
+    unset($line);
+    $text = implode("\n", $lines);
     if (isset($changed['phone'])) {
         [$oldPhone, $newPhone] = $changed['phone'];
         $text = str_replace(
@@ -318,15 +463,14 @@ function mover_sync_llms($text, $changed, $oldShared = []) {
             [mover_phone_intl_spaced($newPhone), mover_phone_intl($newPhone), $newPhone],
             $text);
     }
-    // Примерите за сметка следват ставката до 2000 кг.
+    // Примерите за сметка следват ставката до 2000 кг, каквато и да е
+    // била написаната в примера стара ставка.
     if (isset($changed['price_p2000'])) {
-        $oldNums = mover_numbers($changed['price_p2000'][0]);
         $newNums = mover_numbers($changed['price_p2000'][1]);
-        if ($oldNums && $newNums) {
-            $oldRate = number_format($oldNums[0], 2, ',', '');
+        if ($newNums) {
             $newRate = number_format($newNums[0], 2, ',', '');
             $text = preg_replace_callback(
-                '/(\d+) × 2 × ' . preg_quote($oldRate, '/') . ' = [\d.,]+/',
+                '/(\d+)\s*×\s*2\s*×\s*[\d.,]+\s*=\s*[\d.,]+/',
                 function ($m) use ($newNums, $newRate) {
                     $total = (int) $m[1] * 2 * $newNums[0];
                     $totalStr = floor($total) == $total ? (string) (int) $total
