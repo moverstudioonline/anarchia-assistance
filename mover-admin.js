@@ -352,7 +352,13 @@ function renderHero(hero) {
 // Клиентът ги редактира сам, стойността се пази в JSON под същия ключ.
 function renderFields(fields) {
     if (!fields) return;
-    document.querySelectorAll('[data-mover-field]').forEach(el => {
+    // ЧЗВ полетата първи: телефонът и цените после синхронизират
+    // споменаванията вътре в отговорите (номер, нощна тарифа), вместо
+    // запазеният отговор да върне старата стойност върху тях.
+    const elements = Array.from(document.querySelectorAll('[data-mover-field]'))
+        .sort((a, b) => (/^faq\d+[QA]$/.test(a.dataset.moverField) ? 0 : 1)
+            - (/^faq\d+[QA]$/.test(b.dataset.moverField) ? 0 : 1));
+    elements.forEach(el => {
         const key = el.dataset.moverField;
         if (fields[key]) {
             const staticText = el.textContent.replace('✏️', '').trim();
@@ -364,7 +370,10 @@ function renderFields(fields) {
             const value = key.startsWith('price_')
                 ? moverNormalizePrice(key, fields[key], staticText)
                 : fields[key];
-            el.textContent = value;
+            // Еднаква стойност не се презаписва: textContent би изтрил
+            // вложени маркери (напр. data-faq-price span в отговор),
+            // които синхронизацията на цените ползва.
+            if (value.trim() !== staticText) el.textContent = value;
             moverSyncFieldSideEffects(key, value);
         }
     });
@@ -548,9 +557,85 @@ function renderFooter(footer) {
 
 const SECTION_TYPES = ['text', 'image', 'image-text', 'gallery', 'services', 'reviews', 'cta', 'divider'];
 
+// Клиентски сайт, сглобен без #mover-container и без tpl-* шаблони в
+// HTML-а (напр. АНАРХИЯ), иначе няма къде да се покажат бутоните
+// „Добави секция тук“ и buildSection връща null за всеки тип.
+// Панелът си създава липсващото сам: контейнер преди футъра и
+// шаблоните за осемте типа. Бутоните в шаблоните са с
+// data-mover-action, не inline onclick — строгата CSP ги блокира.
+// Ако сайтът вече има контейнер/шаблони, те се ползват както досега.
+const MOVER_SECTION_TEMPLATES = {
+    text: `<section class="mover-section" data-type="text">
+        <h2>Заглавие на секция</h2>
+        <div class="content-container">Въведете текст тук...</div>
+    </section>`,
+    image: `<section class="mover-section" data-type="image">
+        <h2>Заглавие</h2>
+        <div class="img-upload">
+            <img src="/assets/placeholder.webp" alt="Кликни за качване">
+            <input type="file" hidden accept="image/jpeg,image/png,image/webp,image/gif">
+        </div>
+    </section>`,
+    'image-text': `<section class="mover-section" data-type="image-text">
+        <h2>Заглавие</h2>
+        <div class="img-text-wrapper">
+            <div class="img-upload">
+                <img src="/assets/placeholder.webp" alt="Кликни за качване">
+                <input type="file" hidden accept="image/jpeg,image/png,image/webp,image/gif">
+            </div>
+            <div class="content-container">Текст до снимката...</div>
+        </div>
+    </section>`,
+    gallery: `<section class="mover-section" data-type="gallery">
+        <h2>Галерия</h2>
+        <div class="gallery-grid"></div>
+        <button type="button" data-mover-action="add-gallery-image" class="add-image-btn mover-admin-only">+ Добави снимка</button>
+    </section>`,
+    services: `<section class="mover-section" data-type="services">
+        <h2>Услуги</h2>
+        <div class="mover-items"></div>
+        <button type="button" data-mover-action="add-item" class="add-image-btn mover-admin-only">+ Добави услуга</button>
+    </section>`,
+    reviews: `<section class="mover-section" data-type="reviews">
+        <h2>Отзиви от клиенти</h2>
+        <div class="mover-items"></div>
+        <button type="button" data-mover-action="add-item" class="add-image-btn mover-admin-only">+ Добави отзив</button>
+    </section>`,
+    cta: `<section class="mover-section" data-type="cta">
+        <h2>Свържете се с нас</h2>
+        <div class="content-container">Описание на действието...</div>
+        <a href="#" class="cta-button">Обадете се</a>
+    </section>`,
+    divider: `<section class="mover-section" data-type="divider">
+        <h2>Разделител</h2>
+        <hr>
+    </section>`
+};
+
+function moverEnsureSectionScaffold() {
+    SECTION_TYPES.forEach(type => {
+        if (document.getElementById('tpl-' + type)) return;
+        const tpl = document.createElement('template');
+        tpl.id = 'tpl-' + type;
+        tpl.innerHTML = MOVER_SECTION_TEMPLATES[type];
+        document.body.appendChild(tpl);
+    });
+    let container = document.getElementById('mover-container');
+    if (!container) {
+        container = document.createElement('div');
+        container.id = 'mover-container';
+        // Същата ширина като .wrap на клиентските сайтове, за да не
+        // залепват новите секции за краищата на екрана.
+        container.style.cssText = 'max-width:1120px;margin:0 auto;padding:0 20px';
+        const footer = document.querySelector('footer');
+        if (footer && footer.parentNode) footer.parentNode.insertBefore(container, footer);
+        else document.body.appendChild(container);
+    }
+    return container;
+}
+
 function renderSections(sections) {
-    const container = document.getElementById('mover-container');
-    if (!container) return;
+    const container = moverEnsureSectionScaffold();
     container.querySelectorAll('.mover-section').forEach(s => s.remove());
     sections.forEach(section => {
         const el = buildSection(section);
@@ -560,6 +645,7 @@ function renderSections(sections) {
 
 function buildSection(section) {
     const type = SECTION_TYPES.includes(section.type) ? section.type : 'text';
+    moverEnsureSectionScaffold();
     const template = document.getElementById('tpl-' + type);
     if (!template) return null;
     const clone = template.content.cloneNode(true);
@@ -600,6 +686,14 @@ function buildSection(section) {
             if (section.button.href && /^(https?:|tel:|mailto:|#|\/)/i.test(section.button.href.trim())) btn.href = section.button.href;
         }
     }
+
+    // Качването на снимка се връзва от JS, не с inline onclick/onchange
+    // в шаблона — строгата CSP на хостинга блокира inline обработчиците.
+    sectionEl.querySelectorAll('.img-upload').forEach(div => {
+        if (!div.onclick) div.onclick = () => moverTriggerImageUpload(div);
+        const input = div.querySelector('input[type="file"]');
+        if (input && !input.onchange) input.onchange = () => moverHandleImageUpload(input);
+    });
 
     return sectionEl;
 }
@@ -1313,8 +1407,7 @@ function makeAddSectionButton() {
 }
 
 function injectAddSectionButtons() {
-    const container = document.getElementById('mover-container');
-    if (!container) return;
+    const container = moverEnsureSectionScaffold();
     container.querySelectorAll('.mover-section').forEach(section => {
         container.insertBefore(makeAddSectionButton(), section);
     });
@@ -1363,7 +1456,7 @@ function addSection(type) {
     };
     const sectionEl = buildSection({ type, ...(defaults[type] || {}) });
     if (sectionEl) {
-        const container = document.getElementById('mover-container');
+        const container = moverEnsureSectionScaffold();
         if (insertBeforeEl && insertBeforeEl.parentNode === container) {
             container.insertBefore(sectionEl, insertBeforeEl);
         } else {
