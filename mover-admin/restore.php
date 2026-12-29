@@ -127,14 +127,48 @@ if ($page !== 'calculator' && is_file($contentFile)) {
         $html = file_get_contents($htmlFile);
         if ($html !== false) {
             $orig = $html;
+            // Същото прегенериране като save.php — всички полета, не само
+            // маркираните: подзаглавие, полета, ЧЗВ схема, footer, секции.
+            // H1 е заключен и не се пипа. isset, не !empty: възстановена
+            // празна стойност също трябва да изчисти страницата.
+            if (isset($content['hero']['subtitle']) && is_string($content['hero']['subtitle'])) {
+                $subtitle = mover_sanitize_html($content['hero']['subtitle']);
+                $html = preg_replace_callback('/(<p[^>]*id="hero-subtitle"[^>]*>).*?(<\/p>)/s',
+                    function ($m) use ($subtitle) { return $m[1] . $subtitle . $m[2]; }, $html, 1);
+            }
             foreach (($content['fields'] ?? []) as $key => $value) {
                 if (!is_string($value)) continue;
                 $html = preg_replace_callback(
-                    '/(<([a-z0-9]+)[^>]*data-mover-field="' . preg_quote($key, '/') . '"[^>]*>).*?(<\/\2>)/s',
-                    function ($m) use ($value) { return $m[1] . htmlspecialchars($value, ENT_QUOTES, 'UTF-8') . $m[3]; },
+                    '/(<([a-z0-9]+)[^>]*data-mover-field="' . preg_quote($key, '/') . '"[^>]*>)(.*?)(<\/\2>)/s',
+                    function ($m) use ($value) {
+                        $inner = mover_esc($value);
+                        // Вложен маркер за цена в ЧЗВ отговор се пази,
+                        // както при запис — иначе следващата смяна на
+                        // цената няма какво да синхронизира.
+                        if (preg_match('/^(.*?)<span[^>]*data-faq-price="[^"]*"[^>]*>.*?<\/span>(.*)$/s', $m[3], $span)) {
+                            $prefix = html_entity_decode(strip_tags($span[1]), ENT_QUOTES, 'UTF-8');
+                            $suffix = html_entity_decode(strip_tags($span[2]), ENT_QUOTES, 'UTF-8');
+                            if ($prefix !== '' && strpos($value, $prefix) === 0
+                                    && ($suffix === '' || substr($value, -strlen($suffix)) === $suffix)) {
+                                $middle = substr($value, strlen($prefix),
+                                    strlen($value) - strlen($prefix) - strlen($suffix));
+                                $spanOpen = preg_replace('/>.*$/s', '>', substr($m[3], strlen($span[1])));
+                                $inner = mover_esc($prefix) . $spanOpen . mover_esc($middle)
+                                    . '</span>' . mover_esc($suffix);
+                            }
+                        }
+                        return $m[1] . $inner . $m[4];
+                    },
                     $html);
             }
             $html = mover_sync_faq_schema($html, $content['fields'] ?? []);
+            // Footer: първият <p> във <footer>, както при запис.
+            if (isset($content['footer']['text']) && is_string($content['footer']['text'])) {
+                $footerText = $content['footer']['text'];
+                $html = preg_replace_callback('/(<footer\b[^>]*>.*?<p[^>]*>).*?(<\/p>)/s',
+                    function ($m) use ($footerText) { return $m[1] . mover_esc($footerText) . $m[2]; },
+                    $html, 1);
+            }
             // Секции в #mover-container — същата логика като save.php:
             // маркираният блок се заменя изцяло (празни секции = празен
             // блок, старите секции изчезват); първи път само ако

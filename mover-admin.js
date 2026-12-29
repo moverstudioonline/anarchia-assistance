@@ -1653,7 +1653,7 @@ async function restorePrevious() {
         btn.onclick = () => {
             const page = btn.dataset.page;
             const version = btn.dataset.version;
-            moverConfirm('Да върна ли версията от ' + fmt(Number(version)) + '? Текущата версия се запазва и можеш да се върнеш обратно.', async () => {
+            moverConfirm('Да върна ли версията от ' + fmt(version) + '? Текущата версия се запазва и можеш да се върнеш обратно.', async () => {
                 try {
                     const res = await fetch('mover-admin/restore.php?page=' + page + '&version=' + version, { method: 'POST' });
                     const data = await res.json();
