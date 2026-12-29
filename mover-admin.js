@@ -145,6 +145,7 @@ function moverPriceError(key, value, oldValue) {
     const checkCeilings = (items) => {
         for (const item of items) {
             if (!(item.value > 0)) return 'Цената трябва да е по-голяма от нула.';
+            if (item.kind === 'perKm' && item.value < 0.5) return 'Цената на километър е твърде ниска. Минимумът е 0,50 €/км.';
             if (item.kind === 'perKm' && item.value > 20) return 'Цената е твърде голяма. Максимумът е 20 €/км.';
             if (item.kind === 'min' && item.value > 2000) return 'Минимумът е твърде голям. Максимумът е 2000 €.';
             if (item.kind === 'percent' && item.value > 200) return 'Надценката е твърде голяма. Максимумът е 200%.';

@@ -10,12 +10,20 @@
         dolliesQty=box.querySelector('[data-calc-dollies-qty]'),
         locale=box.dataset.locale||'bg-BG',
         lblBase=box.dataset.labelBase||'Репатриране',lblDollies=box.dataset.labelDollies||'Помощни колички',
-        lblMin=box.dataset.labelMin||'мин.',lblKm=box.dataset.labelKm||'км';
+        lblMin=box.dataset.labelMin||'мин.',lblKm=box.dataset.labelKm||'км',
+        lblLong=box.dataset.labelLong||'За дълги разстояния над 300 км се обадете — цената се договаря по телефона.';
     if(!w||!km||!sum)return;
     function fmt(n){var r=Math.round(n*100)/100;return r.toLocaleString(locale,{minimumFractionDigits:r%1?2:0,maximumFractionDigits:r%1?2:0})+' €';}
     function calc(){
       var opt=w.options[w.selectedIndex],rate=parseFloat(opt.dataset.rate),min=parseFloat(opt.dataset.min),
           d=Math.max(0,parseFloat(km.value)||0);
+      if(d>300){
+        sum.textContent='📞 0882 59 51 35';
+        sum.classList.add('long');
+        if(list){list.innerHTML='';var li=document.createElement('li');var a=document.createElement('span');a.textContent=lblLong;li.appendChild(a);list.appendChild(li);}
+        return;
+      }
+      sum.classList.remove('long');
       var base=Math.max(d*2*rate,min);
       var rows=[[lblBase+': '+d+' '+lblKm+' × 2 × '+rate.toLocaleString(locale,{minimumFractionDigits:2,maximumFractionDigits:2})+' €/'+lblKm+(d*2*rate<min?' ('+lblMin+' '+fmt(min)+')':''),base]];
       var total=base;

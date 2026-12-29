@@ -106,3 +106,27 @@ a{color:#000}
 }
 
 @media(max-width:480px){.sticky-call{gap:8px;padding:10px}.sticky-call a{font-size:.95rem;padding:14px 6px}}
+
+/* Кръг 9: без хоризонтален скрол при шрифт 200% и 320px */
+html,body{max-width:100%;overflow-x:clip}
+img,table,select,input{max-width:100%}
+.wrap,.calc,.calc .result,.card,.area{min-width:0}
+.grid>*,.areas>*,.gallery>*,.strip .wrap>*,footer .wrap>*,.calc>*,header .wrap>*,.topbar .wrap>*,.split>*{min-width:0}
+h1,h2,h3,p,li,td,th,span,a,label,summary,legend{overflow-wrap:anywhere}
+.logo{min-width:0;flex-wrap:wrap}
+.callbtn,.btn{max-width:100%;flex-wrap:wrap;white-space:normal;text-align:center;justify-content:center}
+.topbar .langs{flex-wrap:wrap}
+.strip .wrap{grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}
+.grid{grid-template-columns:repeat(auto-fit,minmax(min(240px,100%),1fr))}
+.areas{grid-template-columns:repeat(auto-fit,minmax(min(200px,100%),1fr))}
+.gallery{grid-template-columns:repeat(auto-fit,minmax(min(250px,100%),1fr))}
+footer .wrap{grid-template-columns:repeat(auto-fit,minmax(min(230px,100%),1fr))}
+.calc select,.calc input{min-width:0}
+.calc .check span{min-width:0}
+.calc .result .sum{overflow-wrap:anywhere}
+.calc .result .sum.long{font-size:1.5rem}
+.calc .breakdown li span:first-child{min-width:0}
+.calc .breakdown li span:last-child{white-space:normal;text-align:right}
+.tablewrap{overflow-x:auto}
+.sticky-call a{min-width:0;white-space:normal;overflow-wrap:anywhere}
+.hero .badge{max-width:100%}
