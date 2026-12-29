@@ -342,14 +342,76 @@ function mover_prerender($page, $input) {
 
 $prerender = mover_prerender($page, $input);
 
-// Цени/телефон: статичните копия (схема, AMP, llms) следват записа.
+// Споделените цени/телефон се записват в content/prices.json от самия
+// save.php, в същата заявка и под същото заключване — панелът вече не
+// прави втора заявка (page=prices), която можеше да падне след като
+// страницата и статичните копия вече са обновени. Редът е важен:
+// първо prices.json, после разпространението към схема/AMP/llms.
+// Пишем само ако файлът вече съществува: наличието му е включването
+// на споделените цени за сайта (meta mover-shared-prices), сайт без
+// него не получава нов файл от обикновен запис.
 $newShared = [];
 foreach (($input['fields'] ?? []) as $k => $v) {
     if ($k === 'phone' || strpos($k, 'price_') === 0) $newShared[$k] = $v;
 }
-$propagated = $newShared ? mover_propagate_shared($oldShared, $newShared) : [];
+$pricesOk = true;
+$mergedShared = $newShared ? array_merge($oldShared, $newShared) : $oldShared;
+if ($newShared && $page === 'prices') {
+    // Старият панел още праща втора заявка page=prices: тя е безвредна
+    // и идемпотентна. Основният запис вече е писал файла; ако заявката
+    // носи само част от полетата, връщаме липсващите от предишното
+    // съдържание, вместо prices.json да се свие до подаденото.
+    if ($mergedShared !== $newShared) {
+        $tmpPrices = $pricesFile . '.tmp.' . bin2hex(random_bytes(4));
+        $pricesJson = json_encode(['fields' => $mergedShared],
+            JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+        if ($pricesJson === false
+                || file_put_contents($tmpPrices, $pricesJson, LOCK_EX) === false
+                || !rename($tmpPrices, $pricesFile)) {
+            @unlink($tmpPrices);
+            $pricesOk = false;
+            $mergedShared = $oldShared;
+        } else {
+            @chmod($pricesFile, 0644);
+        }
+    }
+} elseif ($newShared) {
+    if (!is_file($pricesFile)) {
+        $pricesOk = false;
+    } else {
+        // Сливане, не замяна: страница с част от полетата (само телефон)
+        // не трие останалите цени; редът на ключовете се пази, защото
+        // разпространението съпоставя каталога по него.
+        $mergedShared = array_merge($oldShared, $newShared);
+        if ($mergedShared !== $oldShared) {
+            copy($pricesFile, $pricesFile . '.bak.' . mover_backup_suffix());
+            $priceBackups = glob($pricesFile . '.bak.*') ?: [];
+            sort($priceBackups, SORT_STRING);
+            while (count($priceBackups) > 10) @unlink(array_shift($priceBackups));
+            $tmpPrices = $pricesFile . '.tmp.' . bin2hex(random_bytes(4));
+            $pricesJson = json_encode(['fields' => $mergedShared],
+                JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+            if ($pricesJson === false
+                    || file_put_contents($tmpPrices, $pricesJson, LOCK_EX) === false
+                    || !rename($tmpPrices, $pricesFile)) {
+                @unlink($tmpPrices);
+                $pricesOk = false;
+                $mergedShared = $oldShared;
+            } else {
+                @chmod($pricesFile, 0644);
+            }
+        }
+    }
+}
+
+// Цени/телефон: статичните копия (схема, AMP, llms) следват записа.
+// При неуспешен запис на prices.json не разпространяваме: старите
+// стойности остават навсякъде и повторен „Запази всичко“ довършва.
+$propagated = ($pricesOk && $newShared)
+    ? mover_propagate_shared($oldShared, $mergedShared) : [];
 
 flock($lockHandle, LOCK_UN);
 fclose($lockHandle);
 
-echo json_encode(['ok' => true, 'prerender' => $prerender, 'propagated' => $propagated]);
+echo json_encode(['ok' => true, 'prerender' => $prerender,
+    'prices' => $pricesOk, 'propagated' => $propagated]);

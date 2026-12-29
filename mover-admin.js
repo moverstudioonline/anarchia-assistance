@@ -1743,11 +1743,13 @@ async function saveAllContent() {
         const result = await res.json().catch(() => ({}));
         if (res.ok && result.ok) {
             localStorage.removeItem('mover_content_backup');
-            // Споделените цени/телефон отиват и в content/prices.json,
-            // за да важат на всички страници. Съществуващият save.php
-            // пише файла без промяна (page=prices, само fields).
-            let sharedOk = true;
-            if (moverSharedPricesEnabled) {
+            // Споделените цени/телефон save.php записва сам в
+            // content/prices.json в същата заявка и го потвърждава
+            // с prices:true — втора заявка не трябва. Само стар
+            // save.php без това поле получава старата втора заявка
+            // (page=prices), за да работи смесена версия при качване.
+            let sharedOk = result.prices !== false;
+            if (moverSharedPricesEnabled && result.prices === undefined) {
                 const shared = {};
                 Object.entries(content.fields || {}).forEach(([k, v]) => {
                     if (MOVER_SHARED_KEY.test(k)) shared[k] = v;
