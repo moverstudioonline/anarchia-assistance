@@ -28,13 +28,15 @@ if ($_SERVER['REQUEST_METHOD'] === 'GET') {
     // най-новата първа. Връща само времена, не съдържание.
     $contentDir = __DIR__ . '/../content';
     $list = [];
-    foreach (['index', 'calculator'] as $name) {
+    foreach (['index', 'calculator', 'prices'] as $name) {
         $versions = [];
         foreach (glob($contentDir . '/' . $name . '.json.bak.*') ?: [] as $bak) {
-            $ts = (int) substr($bak, strrpos($bak, '.') + 1);
-            if ($ts > 0) $versions[] = $ts;
+            // Токенът е време или време-микросекунди-случайно; връща се
+            // както е, за да сочи точния файл при връщане.
+            $token = substr($bak, strpos($bak, '.json.bak.') + strlen('.json.bak.'));
+            if (preg_match('/^\d+(-\d+-[a-f0-9]+)?$/', $token)) $versions[] = $token;
         }
-        rsort($versions);
+        rsort($versions, SORT_STRING);
         $list[$name] = array_slice($versions, 0, 10);
     }
     echo json_encode(['ok' => true, 'versions' => $list]);
@@ -52,88 +54,7 @@ if (!preg_match('/^[a-z0-9_-]+$/', $page)) {
     exit(json_encode(['ok' => false, 'error' => 'Invalid page']));
 }
 
-// Секциите се прегенерират в #mover-container със същата логика
-// като при запис (save.php) — иначе върнатата версия оставя в
-// статичния HTML секции, които в нея ги няма (или обратното).
-function mover_esc($s) {
-    return htmlspecialchars((string) $s, ENT_QUOTES, 'UTF-8');
-}
-function mover_section_html($s) {
-    $type = $s['type'];
-    $title = mover_esc($s['title'] ?? '');
-    $content = $s['content'] ?? ''; // HTML от редактора, както в JS рендера
-    $out = '<section class="mover-section" data-type="' . mover_esc($type) . '">';
-    if ($title !== '' && $type !== 'divider') $out .= '<h2>' . $title . '</h2>';
-    if ($type === 'text') {
-        $out .= '<div class="content-container">' . $content . '</div>';
-    } elseif ($type === 'image') {
-        if (!empty($s['image'])) $out .= '<img src="' . mover_esc($s['image']) . '" alt="' . $title . '" loading="lazy">';
-    } elseif ($type === 'image-text') {
-        if (!empty($s['image'])) $out .= '<img src="' . mover_esc($s['image']) . '" alt="' . $title . '" loading="lazy">';
-        $out .= '<div class="content-container">' . $content . '</div>';
-    } elseif ($type === 'gallery') {
-        $out .= '<div class="gallery-grid">';
-        foreach (($s['images'] ?? []) as $img) {
-            $out .= '<img src="' . mover_esc($img) . '" alt="' . $title . '" loading="lazy">';
-        }
-        $out .= '</div>';
-    } elseif ($type === 'services' || $type === 'reviews') {
-        $out .= '<div class="mover-items">';
-        foreach (($s['items'] ?? []) as $item) {
-            $out .= '<div class="mover-item">';
-            if ($type === 'services') {
-                $out .= '<div class="mover-item-title">' . mover_esc($item['title'] ?? '') . '</div>';
-                if (!empty($item['price'])) $out .= '<div class="mover-item-price">' . mover_esc($item['price']) . '</div>';
-                if (!empty($item['text'])) $out .= '<div class="mover-item-text">' . mover_esc($item['text']) . '</div>';
-            } else {
-                $out .= '<blockquote class="mover-item-text">' . mover_esc($item['text'] ?? '') . '</blockquote>';
-                if (!empty($item['author'])) $out .= '<div class="mover-item-author">' . mover_esc($item['author']) . '</div>';
-            }
-            $out .= '</div>';
-        }
-        $out .= '</div>';
-    } elseif ($type === 'cta') {
-        $out .= '<div class="content-container">' . $content . '</div>';
-        $btn = $s['button'] ?? [];
-        $href = $btn['href'] ?? '#';
-        if (!preg_match('/^(https?:\/\/|tel:|mailto:|\/|#)/', $href)) $href = '#';
-        $out .= '<a href="' . mover_esc($href) . '" class="cta-button">' . mover_esc($btn['text'] ?? 'Обадете се') . '</a>';
-    } elseif ($type === 'divider') {
-        $out .= '<hr>';
-    }
-    return $out . '</section>';
-}
-
-// ЧЗВ схемата (FAQPage JSON-LD) се прегенерира от същите полета,
-// които клиентът редактира видимо — схема и текст никога не се разминават.
-function mover_sync_faq_schema($html, $fields) {
-    $pairs = [];
-    foreach (($fields ?? []) as $key => $value) {
-        if (preg_match('/^faq(\d+)Q$/', $key, $m)) $pairs[(int)$m[1]]['q'] = $value;
-        if (preg_match('/^faq(\d+)A$/', $key, $m)) $pairs[(int)$m[1]]['a'] = $value;
-    }
-    if (!$pairs) return $html;
-    ksort($pairs);
-    $entities = [];
-    foreach ($pairs as $pair) {
-        if (empty($pair['q']) || empty($pair['a'])) continue;
-        $entities[] = ['@type' => 'Question', 'name' => $pair['q'],
-            'acceptedAnswer' => ['@type' => 'Answer', 'text' => $pair['a']]];
-    }
-    if (!$entities) return $html;
-    $schema = ['@context' => 'https://schema.org', '@type' => 'FAQPage', 'mainEntity' => $entities];
-    $block = '<script type="application/ld+json" data-mover-faq-schema>' . "\n"
-        . json_encode($schema, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES)
-        . "\n</script>";
-    if (strpos($html, 'data-mover-faq-schema') !== false) {
-        return preg_replace_callback('/<script[^>]*data-mover-faq-schema[^>]*>.*?<\/script>/s', function () use ($block) { return $block; }, $html, 1);
-    }
-    // Стара схема без маркер: заменяме само ако е FAQPage.
-    if (preg_match('/<script[^>]*application\/ld\+json[^>]*>(?:(?!<\/script>).)*"FAQPage"(?:(?!<\/script>).)*<\/script>/s', $html)) {
-        return preg_replace_callback('/<script[^>]*application\/ld\+json[^>]*>(?:(?!<\/script>).)*"FAQPage"(?:(?!<\/script>).)*<\/script>/s', function () use ($block) { return $block; }, $html, 1);
-    }
-    return str_replace('</head>', $block . "\n</head>", $html);
-}
+require_once __DIR__ . '/common.php';
 
 function mover_restore_file($file, $version = null) {
     if ($version !== null) {
@@ -153,7 +74,7 @@ function mover_restore_file($file, $version = null) {
         return false;
     }
     if (is_file($tmp)) {
-        rename($tmp, $file . '.bak.' . time());
+        rename($tmp, $file . '.bak.' . mover_backup_suffix());
         @unlink($latest);
         $backups = glob($file . '.bak.*') ?: [];
         sort($backups);
@@ -165,9 +86,22 @@ function mover_restore_file($file, $version = null) {
 }
 
 $contentDir = __DIR__ . '/../content';
+// Същото заключване като при запис — връщане и запис не се застъпват.
+$lockHandle = fopen($contentDir . '/.mover-save.lock', 'c');
+if ($lockHandle === false || !flock($lockHandle, LOCK_EX)) {
+    http_response_code(500);
+    exit(json_encode(['ok' => false, 'error' => 'Lock failed']));
+}
+$pricesFile = $contentDir . '/prices.json';
+$oldShared = [];
+if (is_file($pricesFile)) {
+    $pricesData = json_decode((string) file_get_contents($pricesFile), true);
+    if (is_array($pricesData['fields'] ?? null)) $oldShared = $pricesData['fields'];
+}
 $file = $contentDir . '/' . $page . '.json';
-$version = isset($_GET['version']) && preg_match('/^\d+$/', (string) $_GET['version'])
-    ? (int) $_GET['version'] : null;
+$version = isset($_GET['version'])
+    && preg_match('/^\d+(-\d+-[a-f0-9]+)?$/', (string) $_GET['version'])
+    ? (string) $_GET['version'] : null;
 $restored = mover_restore_file($file, $version);
 
 // Тарифите на калкулатора живеят в отделен файл (calculator.json),
@@ -198,7 +132,7 @@ if ($page !== 'calculator' && is_file($contentFile)) {
                 $html = preg_replace_callback(
                     '/(<([a-z0-9]+)[^>]*data-mover-field="' . preg_quote($key, '/') . '"[^>]*>).*?(<\/\2>)/s',
                     function ($m) use ($value) { return $m[1] . htmlspecialchars($value, ENT_QUOTES, 'UTF-8') . $m[3]; },
-                    $html, 1);
+                    $html);
             }
             $html = mover_sync_faq_schema($html, $content['fields'] ?? []);
             // Секции в #mover-container — същата логика като save.php:
@@ -266,4 +200,43 @@ if (is_file($calcFile)) {
     }
 }
 
-echo json_encode(['ok' => true]);
+// Цените/телефонът се връщат заедно със съдържанието: възстановените
+// полета са източникът, prices.json се презаписва от тях (текущият се
+// пази като резервно копие), после същото разпространение като при
+// запис обновява схемата, amp.html и llms файловете.
+$propagated = [];
+$newShared = [];
+$restoredContent = is_file($file)
+    ? json_decode((string) file_get_contents($file), true) : null;
+foreach (($restoredContent['fields'] ?? []) as $k => $v) {
+    if (($k === 'phone' || strpos($k, 'price_') === 0) && is_string($v)
+            && mover_price_error((string) $k, $v) === '') {
+        $newShared[$k] = $v;
+    }
+}
+if ($newShared && $page !== 'prices') {
+    if (is_file($pricesFile)) {
+        copy($pricesFile, $pricesFile . '.bak.' . mover_backup_suffix());
+        $backups = glob($pricesFile . '.bak.*') ?: [];
+        sort($backups, SORT_STRING);
+        while (count($backups) > 10) @unlink(array_shift($backups));
+    }
+    $merged = array_merge($oldShared, $newShared);
+    $tmpPrices = $pricesFile . '.tmp.' . bin2hex(random_bytes(4));
+    $pricesJson = json_encode(['fields' => $merged],
+        JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    if (file_put_contents($tmpPrices, $pricesJson, LOCK_EX) !== false) {
+        rename($tmpPrices, $pricesFile);
+        @chmod($pricesFile, 0644);
+    } else {
+        @unlink($tmpPrices);
+    }
+    $propagated = mover_propagate_shared($oldShared, $merged);
+} elseif ($page === 'prices' && $newShared) {
+    $propagated = mover_propagate_shared($oldShared, array_merge($oldShared, $newShared));
+}
+
+flock($lockHandle, LOCK_UN);
+fclose($lockHandle);
+
+echo json_encode(['ok' => true, 'propagated' => $propagated]);

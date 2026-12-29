@@ -1622,7 +1622,7 @@ async function restorePrevious() {
         showToast('Списъкът с версии не е достъпен в момента.', 'error');
         return;
     }
-    const fmt = (ts) => new Date(ts * 1000).toLocaleString('bg-BG', {
+    const fmt = (ts) => new Date(parseInt(String(ts).split('-')[0], 10) * 1000).toLocaleString('bg-BG', {
         day: '2-digit', month: '2-digit', year: 'numeric', hour: '2-digit', minute: '2-digit', second: '2-digit'
     });
     const group = (title, page, list) => list && list.length ? `
