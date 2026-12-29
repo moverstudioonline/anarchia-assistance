@@ -6,7 +6,7 @@
 > Адрес: ул. „Панайот Хитов“ 37, Монтана
 > Сайт: https://anarchia-assistance.bg/
 > Езици на сайта и калкулатора: български, английски, румънски, турски
-> Facebook: https://www.facebook.com/Ivanov.racing.performance
+> Facebook: https://www.facebook.com/ivan.ivanov.58958
 
 ## За фирмата
 АНАРХИЯ АСИСТЪНС ЕООД е лицензирана фирма за пътна помощ с база в Монтана. Работи денонощно, 24 часа в денонощието, 7 дни в седмицата, включително през нощта и в празнични дни. Разполага с кран (паяк) и платформа: товари автомобили от канавки, дерета и паркинги, включително с блокирали колела и без кука за теглене, без допълнителни щети по колата. Превозва автомобили, бусове и товари до 4,5 тона — в района и по договаряне в страната. Има партньори в страната, така че клиентът не остава сам на пътя.
@@ -111,5 +111,5 @@
 - Calculator (EN): https://anarchia-assistance.bg/kalkulator-en.html
 - Calculator (RO): https://anarchia-assistance.bg/kalkulator-ro.html
 - Hesaplayıcı (TR): https://anarchia-assistance.bg/kalkulator-tr.html
-- Facebook: https://www.facebook.com/Ivanov.racing.performance
+- Facebook: https://www.facebook.com/ivan.ivanov.58958
 - Кратка версия за AI асистенти: https://anarchia-assistance.bg/llms.txt
