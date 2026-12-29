@@ -162,12 +162,27 @@ if ($page !== 'calculator' && is_file($contentFile)) {
                     $html);
             }
             $html = mover_sync_faq_schema($html, $content['fields'] ?? []);
-            // Footer: първият <p> във <footer>, както при запис.
-            if (isset($content['footer']['text']) && is_string($content['footer']['text'])) {
-                $footerText = $content['footer']['text'];
-                $html = preg_replace_callback('/(<footer\b[^>]*>.*?<p[^>]*>).*?(<\/p>)/s',
-                    function ($m) use ($footerText) { return $m[1] . mover_esc($footerText) . $m[2]; },
-                    $html, 1);
+            // Footer: първият <p> във <footer>, както при запис — редовете
+            // с <br>. Старо копие без footer поле: долният текст се взима
+            // от текущата страница и се вписва в JSON, за да го има за
+            // следващите връщания (старата стойност не е била записана).
+            $footerText = (isset($content['footer']['text']) && is_string($content['footer']['text']))
+                ? mover_normalize_footer_text($content['footer']['text'])
+                : mover_footer_text_from_html($html);
+            $footerHtml = mover_footer_html($footerText);
+            $html = preg_replace_callback('/(<footer\b[^>]*>.*?<p[^>]*>).*?(<\/p>)/s',
+                function ($m) use ($footerHtml) { return $m[1] . $footerHtml . $m[2]; },
+                $html, 1);
+            if (!isset($content['footer']['text']) || $content['footer']['text'] !== $footerText) {
+                $content['footer'] = ['text' => $footerText];
+                $tmpJson = $contentFile . '.tmp.' . bin2hex(random_bytes(4));
+                $json = json_encode($content, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+                if ($json !== false && file_put_contents($tmpJson, $json, LOCK_EX) !== false) {
+                    rename($tmpJson, $contentFile);
+                    @chmod($contentFile, 0644);
+                } else {
+                    @unlink($tmpJson);
+                }
             }
             // Секции в #mover-container — същата логика като save.php:
             // маркираният блок се заменя изцяло (празни секции = празен

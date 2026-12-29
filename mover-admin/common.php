@@ -51,6 +51,28 @@ function mover_safe_image_src($src) {
 function mover_esc($s) {
     return htmlspecialchars((string) $s, ENT_QUOTES, 'UTF-8');
 }
+// Footer текстът се пази в JSON с обикновени нови редове (\n), а в
+// HTML се пише с <br>. Никога през textContent/esc без превръщане —
+// иначе редовете се сливат („помощУдостоверение“).
+function mover_normalize_footer_text($s) {
+    $s = (string) $s;
+    $s = preg_replace('/<br\s*\/?>/i', "\n", $s);
+    $s = strip_tags($s);
+    $s = html_entity_decode($s, ENT_QUOTES, 'UTF-8');
+    $s = str_replace(["\r\n", "\r"], "\n", $s);
+    $lines = array_map('trim', explode("\n", $s));
+    return trim(implode("\n", $lines), "\n");
+}
+function mover_footer_html($s) {
+    return str_replace("\n", '<br>', mover_esc(mover_normalize_footer_text($s)));
+}
+// Първият <p> във <footer> от статичния HTML, като текст с \n редове.
+// Ползва се, когато JSON/заявката още нямат footer поле (стар сайт),
+// за да не се губи долният текст при първия запис.
+function mover_footer_text_from_html($html) {
+    if (!preg_match('/<footer\b[^>]*>.*?<p[^>]*>(.*?)<\/p>/s', (string) $html, $m)) return '';
+    return mover_normalize_footer_text($m[1]);
+}
 function mover_section_html($s) {
     $type = $s['type'];
     $title = mover_esc($s['title'] ?? '');

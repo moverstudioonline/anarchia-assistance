@@ -188,6 +188,29 @@ if (isset($input['sections']) && is_array($input['sections'])) {
     unset($section);
 }
 
+// Footer винаги се записва, с \n редове: от заявката, иначе от
+// съществуващия JSON, иначе от статичния HTML. Така резервното копие
+// от първия запис нататък носи долния текст и restore го връща.
+if ($page !== 'calculator') {
+    $footerText = '';
+    if (isset($input['footer']['text']) && is_string($input['footer']['text'])) {
+        $footerText = mover_normalize_footer_text($input['footer']['text']);
+    }
+    if ($footerText === '') {
+        $existing = is_file($file) ? json_decode((string) file_get_contents($file), true) : null;
+        if (!empty($existing['footer']['text']) && is_string($existing['footer']['text'])) {
+            $footerText = mover_normalize_footer_text($existing['footer']['text']);
+        }
+    }
+    if ($footerText === '') {
+        $pageHtml = __DIR__ . '/../' . $page . '.html';
+        if (is_file($pageHtml)) {
+            $footerText = mover_footer_text_from_html((string) file_get_contents($pageHtml));
+        }
+    }
+    $input['footer'] = ['text' => $footerText];
+}
+
 // Атомарен запис: първо временен файл, после преименуване.
 $tmp = $file . '.tmp.' . bin2hex(random_bytes(4));
 ini_set('serialize_precision', '-1');
@@ -284,10 +307,11 @@ function mover_prerender($page, $input) {
             $html);
     }
     $html = mover_sync_faq_schema($html, $input['fields'] ?? []);
-    // Footer: първият <p> във <footer>.
-    if (!empty($input['footer']['text'])) {
+    // Footer: първият <p> във <footer>, редовете с <br> (не сливане).
+    if (isset($input['footer']['text']) && is_string($input['footer']['text'])) {
+        $footerHtml = mover_footer_html($input['footer']['text']);
         $html = preg_replace_callback('/(<footer\b[^>]*>.*?<p[^>]*>).*?(<\/p>)/s',
-            function ($m) use ($input) { return $m[1] . mover_esc($input['footer']['text']) . $m[2]; },
+            function ($m) use ($footerHtml) { return $m[1] . $footerHtml . $m[2]; },
             $html, 1);
     }
     // Секции в #mover-container (само ако контейнерът е празен или

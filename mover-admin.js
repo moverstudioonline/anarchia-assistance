@@ -548,9 +548,38 @@ function moverSyncFieldSideEffects(key, value) {
     input.dispatchEvent(new Event('change', { bubbles: true }));
 }
 
+// Footer текстът се пази с обикновени нови редове; <br> в HTML и \n в
+// JSON/textarea са едно и също. textContent би слял редовете без
+// интервал („помощУдостоверение“), затова четем/пишем ред по ред.
+function moverFooterText(el) {
+    if (!el) return '';
+    let out = '';
+    const walk = (node) => {
+        node.childNodes.forEach(child => {
+            if (child.nodeType === Node.TEXT_NODE) out += child.textContent;
+            else if (child.tagName === 'BR') out += '\n';
+            else if (child.nodeType === Node.ELEMENT_NODE
+                    && !child.classList.contains('mover-controls')) walk(child);
+        });
+    };
+    walk(el);
+    return out.split('\n').map(line => line.trim()).join('\n').trim();
+}
+function moverSetFooterText(el, text) {
+    if (!el) return;
+    const lines = String(text || '').replace(/<br\s*\/?>/gi, '\n')
+        .split('\n').map(line => line.trim());
+    el.textContent = '';
+    lines.forEach((line, i) => {
+        if (i) el.appendChild(document.createElement('br'));
+        el.appendChild(document.createTextNode(line));
+    });
+}
 function renderFooter(footer) {
     const footerEl = document.querySelector('footer p');
-    if (footerEl && footer && footer.text) footerEl.textContent = footer.text;
+    if (footerEl && footer && typeof footer.text === 'string') {
+        moverSetFooterText(footerEl, footer.text);
+    }
 }
 
 // ---------- Секции ----------
@@ -1356,7 +1385,9 @@ function openEditModal(button) {
     // Футър и заглавия се редактират като чист текст; само секционното
     // съдържание пази богатия текст и минава през чистача при запис.
     textarea.value = element.classList.contains('content-container')
-        ? element.innerHTML : element.textContent.trim();
+        ? element.innerHTML
+        : element.closest('footer') ? moverFooterText(element)
+        : element.textContent.trim();
     textarea.focus();
 }
 
@@ -1365,6 +1396,8 @@ function saveModalEdit() {
     if (currentEditingElement && textarea) {
         if (currentEditingElement.classList.contains('content-container')) {
             currentEditingElement.innerHTML = moverSanitizeHtml(textarea.value);
+        } else if (currentEditingElement.closest('footer')) {
+            moverSetFooterText(currentEditingElement, textarea.value);
         } else {
             currentEditingElement.textContent = textarea.value.trim();
         }
@@ -1556,7 +1589,7 @@ function collectAllContent() {
             subtitle: moverSanitizeHtml(document.querySelector('#hero-subtitle')?.innerHTML || document.querySelector('.hero p')?.innerHTML || document.querySelector('.hero-section p')?.innerHTML || '')
         },
         sections,
-        footer: { text: document.querySelector('footer p')?.textContent.trim() || '' }
+        footer: { text: moverFooterText(document.querySelector('footer p')) }
     };
 }
 
