@@ -102,6 +102,14 @@ $file = $contentDir . '/' . $page . '.json';
 $version = isset($_GET['version'])
     && preg_match('/^\d+(-\d+-[a-f0-9]+)?$/', (string) $_GET['version'])
     ? (string) $_GET['version'] : null;
+// Текущият JSON става резервно копие при размяната: ако няма footer
+// поле, допълваме го от текущия HTML (неговият текст). Копието, което
+// възстановяваме, не се пипа — то е допълнено при записа, който го е
+// създал; тук HTML вече показва новия текст.
+if ($page !== 'calculator' && $page !== 'prices') {
+    mover_seed_footer_backups($file, __DIR__ . '/../' . $page . '.html', false);
+    mover_seed_band_mins($file, __DIR__ . '/../' . $page . '.html', false);
+}
 $restored = mover_restore_file($file, $version);
 
 // Тарифите на калкулатора живеят в отделен файл (calculator.json),

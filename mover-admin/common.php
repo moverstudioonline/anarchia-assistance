@@ -73,6 +73,84 @@ function mover_footer_text_from_html($html) {
     if (!preg_match('/<footer\b[^>]*>.*?<p[^>]*>(.*?)<\/p>/s', (string) $html, $m)) return '';
     return mover_normalize_footer_text($m[1]);
 }
+// Старо копие без footer поле: долният текст се допълва от статичния
+// HTML, докато той още показва текста от времето на копието. Това се
+// прави при запис (преди презапис на HTML) за текущия JSON и всички
+// съществуващи копия, и при restore само за текущия JSON (той става
+// резервно копие при размяната). Целта на restore НЕ се допълва от
+// текущия HTML — там вече стои новият текст и връщането би го запазило.
+function mover_seed_footer_in_file($jsonFile, $footerText) {
+    if ($footerText === '' || !is_file($jsonFile)) return false;
+    $data = json_decode((string) file_get_contents($jsonFile), true);
+    if (!is_array($data)) return false;
+    if (!empty($data['footer']['text']) && is_string($data['footer']['text'])
+            && mover_normalize_footer_text($data['footer']['text']) !== '') return false;
+    $data['footer'] = ['text' => $footerText];
+    $json = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    return $json !== false && mover_write_file_atomic($jsonFile, $json);
+}
+function mover_seed_footer_backups($file, $htmlFile, $includeBackups = true) {
+    if (!is_file($htmlFile)) return;
+    $footerText = mover_footer_text_from_html((string) file_get_contents($htmlFile));
+    if ($footerText === '') return;
+    mover_seed_footer_in_file($file, $footerText);
+    if ($includeBackups) {
+        foreach (glob($file . '.bak.*') ?: [] as $bak) {
+            mover_seed_footer_in_file($bak, $footerText);
+        }
+    }
+}
+// Минимумът на лентата („мин. 70 €“) живее само в бележката до цената,
+// не в полето. Ако запис смени минимума, старото копие без минимум
+// няма откъде да върне стария. Затова при запис (и за текущия JSON при
+// restore, който става копие) минимумът от текущия HTML се допълва в
+// полето на копията, както футърът по-горе.
+function mover_seed_band_mins_in_file($jsonFile, $mins) {
+    if (!$mins || !is_file($jsonFile)) return false;
+    $data = json_decode((string) file_get_contents($jsonFile), true);
+    if (!is_array($data) || !is_array($data['fields'] ?? null)) return false;
+    $changed = false;
+    foreach ($mins as $key => $min) {
+        $value = $data['fields'][$key] ?? null;
+        if (!is_string($value)) continue;
+        $numbers = mover_canonical_price_numbers($key, $value);
+        if ($numbers === null || count($numbers) !== 1) continue;
+        $minText = floor($min) == $min ? (string) (int) $min
+            : number_format($min, 2, ',', '');
+        $seeded = trim($value) . ', мин. ' . $minText . ' €';
+        if (mover_price_error($key, $seeded) !== '') continue;
+        $data['fields'][$key] = $seeded;
+        $changed = true;
+    }
+    if (!$changed) return false;
+    $json = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+    return $json !== false && mover_write_file_atomic($jsonFile, $json);
+}
+function mover_seed_band_mins($file, $htmlFile, $includeBackups = true) {
+    if (!is_file($htmlFile)) return;
+    $html = (string) file_get_contents($htmlFile);
+    $mins = [];
+    if (preg_match_all('/\bdata-price-min-key="(price_[a-z0-9_]+)"[^>]*>([^<]*)/', $html, $ms, PREG_SET_ORDER)) {
+        foreach ($ms as $m) {
+            if (isset($mins[$m[1]])) continue;
+            $nums = mover_numbers($m[2]);
+            // Бележката може да е комбинирана клетка (лендинг): тогава
+            // минимумът е второто число, не ставката.
+            if (count($nums) >= 2) $mins[$m[1]] = $nums[1];
+            elseif (count($nums) === 1) $mins[$m[1]] = $nums[0];
+        }
+    }
+    if (preg_match_all('/<option[^>]*\bdata-min="([\d.]+)"[^>]*\bdata-price-key="(price_[a-z0-9_]+)"/', $html, $ms, PREG_SET_ORDER)) {
+        foreach ($ms as $m) if (!isset($mins[$m[2]])) $mins[$m[2]] = (float) $m[1];
+    }
+    if (!$mins) return;
+    mover_seed_band_mins_in_file($file, $mins);
+    if ($includeBackups) {
+        foreach (glob($file . '.bak.*') ?: [] as $bak) {
+            mover_seed_band_mins_in_file($bak, $mins);
+        }
+    }
+}
 function mover_section_html($s) {
     $type = $s['type'];
     $title = mover_esc($s['title'] ?? '');
@@ -287,15 +365,39 @@ function mover_sync_html_schema($html, $changed, $priceKeys, $oldShared) {
         }, $html);
 }
 function mover_sync_amp($html, $changed, $priceKeys) {
-    // Ценовите клетки в таблицата са в реда на price_* полетата;
-    // сменяме само клетка, чийто текст е точно старата стойност.
+    // Ценовите клетки в таблицата са в реда на price_* полетата, всяка
+    // последвана от бележка („мин. 70 € · двупосочно“). Числата се
+    // прегенерират от новата стойност, както видимите клетки, а
+    // минимумът в бележката следва полето — не остава стар.
+    $lang = 'bg';
+    if (preg_match('/<html[^>]*\blang="([a-zA-Z-]+)"/', $html, $lm)) $lang = strtolower($lm[1]);
+    $decimal = $lang === 'en' ? '.' : ',';
     $idx = 0;
-    $html = preg_replace_callback('/(<td class="price">)(.*?)(<\/td>)/s',
-        function ($m) use (&$idx, $changed, $priceKeys) {
+    $html = preg_replace_callback(
+        '/(<td class="price">)(.*?)(<\/td>)(\s*<td>)(.*?)(<\/td>)/s',
+        function ($m) use (&$idx, $changed, $priceKeys, $decimal) {
             $key = $priceKeys[$idx++] ?? null;
             if ($key === null || !isset($changed[$key])) return $m[0];
-            if (trim(html_entity_decode(strip_tags($m[2]), ENT_QUOTES, 'UTF-8')) !== $changed[$key][0]) return $m[0];
-            return $m[1] . mover_esc($changed[$key][1]) . $m[3];
+            $numbers = mover_canonical_price_numbers($key, $changed[$key][1]);
+            if ($numbers === null) return $m[0];
+            $values = array_column($numbers, 'value');
+            $inner = html_entity_decode(strip_tags($m[2]), ENT_QUOTES, 'UTF-8');
+            preg_match_all('/-?\d+(?:[.,]\d+)?/', $inner, $tokens);
+            $nonMin = [];
+            foreach ($numbers as $n) if ($n['kind'] !== 'min') $nonMin[] = $n['value'];
+            if (count($tokens[0]) === count($nonMin) && count($values) !== count($tokens[0])) {
+                $values = $nonMin;
+            }
+            $next = mover_replace_visible_numbers($inner, $values, $decimal);
+            $price = $next === null ? $m[2] : mover_esc($next);
+            $note = $m[5];
+            foreach ($numbers as $n) {
+                if ($n['kind'] !== 'min') continue;
+                $noteText = html_entity_decode(strip_tags($note), ENT_QUOTES, 'UTF-8');
+                $nextNote = mover_replace_visible_numbers($noteText, [$n['value']], $decimal);
+                if ($nextNote !== null) $note = mover_esc($nextNote);
+            }
+            return $m[1] . $price . $m[3] . $m[4] . $note . $m[6];
         }, $html);
     if (isset($changed['phone'])) {
         [$oldPhone, $newPhone] = $changed['phone'];
@@ -535,6 +637,244 @@ function mover_sync_llms($text, $changed, $oldShared = []) {
     }
     return $text;
 }
+// ---------- Видими цени в статичния HTML ----------
+// Областните/езиковите страници нямат панел: цените им се обновяваха
+// само през prices-sync.js в браузъра, а статичният HTML (без JS, за
+// търсачки) оставаше стар. Тук правим същото като prices-sync.js, но
+// на сървъра при запис: клетки data-price-key / data-price-min-key,
+// ЧЗВ споменавания, калкулаторни добавки и видимия телефон се
+// прегенерират от новите стойности, с езиковия формат на страницата.
+function mover_canonical_price_numbers($key, $value) {
+    if (mover_price_error($key, (string) $value) !== '') return null;
+    $numbers = mover_price_numbers((string) $value);
+    if (!$numbers) return null;
+    $isBand = (bool) preg_match('/^(price_p2000|price_p2500|price_p3000|price_pover)$/', $key);
+    $isMixed = (bool) preg_match('/^(price_jump|price_fuel|price_tire)$/', $key);
+    if ($isBand) {
+        if (count($numbers) === 1) return [['value' => $numbers[0]['value'], 'kind' => 'perKm']];
+        if (count($numbers) !== 2) return null;
+        $rate = null; $min = null;
+        foreach ($numbers as $n) {
+            if ($rate === null && $n['kind'] === 'perKm') $rate = $n;
+            if ($min === null && $n['kind'] === 'min') $min = $n;
+        }
+        if ($rate === null) foreach ($numbers as $n) if ($n['kind'] !== 'min') { $rate = $n; break; }
+        if ($min === null) foreach ($numbers as $n) if ($n !== $rate) { $min = $n; break; }
+        if ($rate === null || $min === null || $rate === $min) return null;
+        return [['value' => $rate['value'], 'kind' => 'perKm'],
+                ['value' => $min['value'], 'kind' => 'min']];
+    }
+    if ($isMixed) {
+        if ($key === 'price_fuel') return [['value' => $numbers[0]['value'], 'kind' => 'perKm']];
+        if (count($numbers) !== 2) return null;
+        return [['value' => $numbers[0]['value'], 'kind' => 'fixed'],
+                ['value' => $numbers[1]['value'], 'kind' => 'perKm']];
+    }
+    if ($key === 'price_night') return [['value' => $numbers[0]['value'], 'kind' => 'percent']];
+    return [['value' => $numbers[0]['value'], 'kind' => 'fixed']];
+}
+function mover_format_visible_number($value, $token, $decimal) {
+    $dec = preg_match('/[.,]\d/', (string) $token) ? 2
+        : (floor($value) != $value ? 2 : 0);
+    return number_format($value, $dec, $decimal, '');
+}
+function mover_num_attr($value) {
+    return rtrim(rtrim(number_format($value, 2, '.', ''), '0'), '.');
+}
+// Заменя числата в надписа с новите, по ред, като пази езиковия
+// формат. Ако броят числа не съвпада, връща null и надписът не се пипа.
+function mover_replace_visible_numbers($text, $values, $decimal) {
+    preg_match_all('/-?\d+(?:[.,]\d+)?/', $text, $tokens);
+    if (!$tokens[0] || count($tokens[0]) !== count($values)) return null;
+    $i = 0;
+    return preg_replace_callback('/-?\d+(?:[.,]\d+)?/', function ($m) use (&$i, $values, $decimal) {
+        return mover_format_visible_number($values[$i++], $m[0], $decimal);
+    }, $text);
+}
+function mover_replace_extra_label($text, $calcKey, $value, $decimal) {
+    $formatted = mover_format_visible_number($value, floor($value) != $value ? '1.50' : '70', $decimal);
+    if ($calcKey === 'night') {
+        if (preg_match('/\+\s*%\s*\d/', $text)) {
+            return preg_replace('/(\+\s*%\s*)\d+(?:[.,]\d+)?/', '${1}' . $formatted, $text, 1);
+        }
+        return preg_replace('/(\+\s*)\d+(?:[.,]\d+)?(\s*%)/', '${1}' . $formatted . '${2}', $text, 1);
+    }
+    if (preg_match('/€\s*\d/u', $text)) {
+        return preg_replace('/(€\s*)\d+(?:[.,]\d+)?/u', '${1}' . $formatted, $text, 1);
+    }
+    return preg_replace('/\d+(?:[.,]\d+)?(?=\s*€)/u', $formatted, $text, 1);
+}
+function mover_sync_visible_prices($html, $changed) {
+    $lang = 'bg';
+    if (preg_match('/<html[^>]*\blang="([a-zA-Z-]+)"/', $html, $lm)) $lang = strtolower($lm[1]);
+    $decimal = $lang === 'en' ? '.' : ',';
+    $clean = [];
+    foreach ($changed as $key => $pair) {
+        if (strpos($key, 'price_') !== 0) continue;
+        $parsed = mover_canonical_price_numbers($key, $pair[1]);
+        if ($parsed !== null) $clean[$key] = $parsed;
+    }
+    if ($clean) {
+        // Ценови клетки и опции на калкулатора. Клетки с data-mover-field
+        // са на страница с панел и вече са прегенерирани точно от полето.
+        $html = preg_replace_callback(
+            '/<([a-z0-9]+)([^>]*\bdata-price-key="(price_[a-z0-9_]+)"[^>]*)>([^<]*)<\/\1>/',
+            function ($m) use ($clean, $decimal) {
+                [$all, $tag, $attrs, $key, $inner] = $m;
+                if (!isset($clean[$key]) || strpos($attrs, 'data-mover-field=') !== false) return $all;
+                $numbers = $clean[$key];
+                $values = array_column($numbers, 'value');
+                if ($tag === 'option') {
+                    $rate = $numbers[0]['value'];
+                    $min = null;
+                    foreach ($numbers as $n) if ($n['kind'] === 'min') $min = $n['value'];
+                    if ($min === null && preg_match('/\bdata-min="([\d.]+)"/', $attrs, $dm)) {
+                        $min = (float) $dm[1];
+                    }
+                    $label = preg_replace('/(€\s*)\d+(?:[.,]\d+)?(\s*\/(?:км|km))/iu',
+                        '${1}' . mover_format_visible_number($rate, '1.50', $decimal) . '${2}', $inner, 1);
+                    $label = preg_replace('/\d+(?:[.,]\d+)?(\s*€\s*\/(?:км|km))/iu',
+                        mover_format_visible_number($rate, '1,50', $decimal) . '${1}', $label, 1);
+                    if ($min !== null) {
+                        $label = preg_replace('/((?:мин|min)\.?\s*€?\s*)\d+(?:[.,]\d+)?/iu',
+                            '${1}' . mover_format_visible_number($min, floor($min) != $min ? '1.50' : '70', $decimal),
+                            $label, 1);
+                        $attrs = preg_match('/\bdata-min="[^"]*"/', $attrs)
+                            ? preg_replace('/\bdata-min="[^"]*"/', 'data-min="' . mover_num_attr($min) . '"', $attrs, 1)
+                            : $attrs . ' data-min="' . mover_num_attr($min) . '"';
+                    }
+                    $attrs = preg_match('/\bdata-rate="[^"]*"/', $attrs)
+                        ? preg_replace('/\bdata-rate="[^"]*"/', 'data-rate="' . mover_num_attr($rate) . '"', $attrs, 1)
+                        : $attrs . ' data-rate="' . mover_num_attr($rate) . '"';
+                    return '<' . $tag . $attrs . '>' . $label . '</' . $tag . '>';
+                }
+                preg_match_all('/-?\d+(?:[.,]\d+)?/', $inner, $tokens);
+                $nonMin = [];
+                foreach ($numbers as $n) if ($n['kind'] !== 'min') $nonMin[] = $n['value'];
+                if (count($tokens[0]) === count($nonMin) && count($values) !== count($tokens[0])) {
+                    $values = $nonMin;
+                }
+                $next = mover_replace_visible_numbers($inner, $values, $decimal);
+                return $next === null ? $all : '<' . $tag . $attrs . '>' . $next . '</' . $tag . '>';
+            }, $html);
+        // Бележки „мин. X €“ (лендинг клетката носи и двете и е готова).
+        $html = preg_replace_callback(
+            '/<([a-z0-9]+)([^>]*\bdata-price-min-key="(price_[a-z0-9_]+)"[^>]*)>([^<]*)<\/\1>/',
+            function ($m) use ($clean, $decimal) {
+                [$all, $tag, $attrs, $key, $inner] = $m;
+                if (!isset($clean[$key]) || preg_match('/\bdata-price-key=/', $attrs)) return $all;
+                foreach ($clean[$key] as $n) {
+                    if ($n['kind'] !== 'min') continue;
+                    $next = mover_replace_visible_numbers($inner, [$n['value']], $decimal);
+                    return $next === null ? $all : '<' . $tag . $attrs . '>' . $next . '</' . $tag . '>';
+                }
+                return $all;
+            }, $html);
+        // ЧЗВ споменавания на цени.
+        $html = preg_replace_callback(
+            '/<([a-z0-9]+)([^>]*\bdata-faq-price="(price_[a-z0-9_]+)"[^>]*)>([^<]*)<\/\1>/',
+            function ($m) use ($clean, $decimal) {
+                [$all, $tag, $attrs, $key, $inner] = $m;
+                if (!isset($clean[$key])) return $all;
+                $values = array_column($clean[$key], 'value');
+                preg_match_all('/-?\d+(?:[.,]\d+)?/', $inner, $tokens);
+                if (count($tokens[0]) !== count($values)) {
+                    $values = [];
+                    foreach ($clean[$key] as $n) if ($n['kind'] !== 'min') $values[] = $n['value'];
+                }
+                $next = mover_replace_visible_numbers($inner, $values, $decimal);
+                return $next === null ? $all : '<' . $tag . $attrs . '>' . $next . '</' . $tag . '>';
+            }, $html);
+        // ЧЗВ пример с изчисление: формулата се преизчислява.
+        $html = preg_replace_callback(
+            '/<([a-z0-9]+)([^>]*\bdata-faq-example="(price_[a-z0-9_]+)"[^>]*)>([^<]*)<\/\1>/',
+            function ($m) use ($clean, $decimal, $lang) {
+                [$all, $tag, $attrs, $key, $inner] = $m;
+                if (!isset($clean[$key])) return $all;
+                $rate = null; $min = null;
+                foreach ($clean[$key] as $n) {
+                    if ($n['kind'] === 'perKm') $rate = $n['value'];
+                    if ($n['kind'] === 'min') $min = $n['value'];
+                }
+                if ($rate === null) $rate = $clean[$key][0]['value'];
+                if ($min !== null) {
+                    $attrs = preg_match('/\bdata-faq-min="[^"]*"/', $attrs)
+                        ? preg_replace('/\bdata-faq-min="[^"]*"/', 'data-faq-min="' . mover_num_attr($min) . '"', $attrs, 1)
+                        : $attrs;
+                } elseif (preg_match('/\bdata-faq-min="([\d.]+)"/', $attrs, $dm)) {
+                    $min = (float) $dm[1];
+                }
+                $km = preg_match('/\bdata-faq-km="([\d.]+)"/', $attrs, $kmM) ? (float) $kmM[1] : 0;
+                if (!$km || !($rate > 0)) return $all;
+                $computed = $km * 2 * $rate;
+                $wording = ['bg' => ', минимумът е ', 'en' => ', the minimum is ',
+                    'ro' => ', minimul este ', 'tr' => ', minimum '][$lang] ?? ', минимумът е ';
+                $text = mover_num_attr($km) . ' × 2 × '
+                    . mover_format_visible_number($rate, '1,50', $decimal) . ' € = '
+                    . mover_format_visible_number($computed, floor($computed) != $computed ? '1,50' : '70', $decimal) . ' €'
+                    . ($min !== null && $min > $computed
+                        ? $wording . mover_format_visible_number($min, floor($min) != $min ? '1,50' : '70', $decimal) . ' €'
+                        : '');
+                return '<' . $tag . $attrs . '>' . $text . '</' . $tag . '>';
+            }, $html);
+        $html = preg_replace_callback(
+            '/<([a-z0-9]+)([^>]*\bdata-faq-min="(price_[a-z0-9_]+)"[^>]*)>([^<]*)<\/\1>/',
+            function ($m) use ($clean, $decimal) {
+                [$all, $tag, $attrs, $key, $inner] = $m;
+                if (!isset($clean[$key])) return $all;
+                foreach ($clean[$key] as $n) {
+                    if ($n['kind'] !== 'min') continue;
+                    $next = mover_replace_visible_numbers($inner, [$n['value']], $decimal);
+                    return $next === null ? $all : '<' . $tag . $attrs . '>' . $next . '</' . $tag . '>';
+                }
+                return $all;
+            }, $html);
+        // Калкулаторни добавки: data-price/data-percent и етикетът до тях.
+        $extraToKey = ['ditch' => 'price_ditch', 'flipditch' => 'price_flipditch',
+            'fliproad' => 'price_fliproad', 'load' => 'price_load',
+            'crane2' => 'price_crane2', 'craneover' => 'price_craneover',
+            'hook' => 'price_hook', 'dollies' => 'price_dollies', 'night' => 'price_night'];
+        $html = preg_replace_callback(
+            '/<input\b([^>]*\bdata-calc-key="([a-z-]+)"[^>]*)>(\s*<span[^>]*>)([^<]*)(<\/span>)/',
+            function ($m) use ($clean, $decimal, $extraToKey) {
+                [$all, $attrs, $calcKey, $spanOpen, $label, $spanClose] = $m;
+                $key = $extraToKey[$calcKey] ?? null;
+                if ($key === null || !isset($clean[$key])) return $all;
+                $value = $clean[$key][0]['value'];
+                $attrName = $calcKey === 'night' ? 'data-percent' : 'data-price';
+                $attrs = preg_match('/\b' . $attrName . '="[^"]*"/', $attrs)
+                    ? preg_replace('/\b' . $attrName . '="[^"]*"/', $attrName . '="' . mover_num_attr($value) . '"', $attrs, 1)
+                    : $attrs . ' ' . $attrName . '="' . mover_num_attr($value) . '"';
+                if (preg_match('/\bdata-label="([^"]*(?:€|%)[^"]*)"/u', $attrs, $dl)) {
+                    $newLabel = mover_replace_extra_label($dl[1], $calcKey, $value, $decimal);
+                    $attrs = str_replace('data-label="' . $dl[1] . '"',
+                        'data-label="' . $newLabel . '"', $attrs);
+                }
+                $label = mover_replace_extra_label($label, $calcKey, $value, $decimal);
+                return '<input' . $attrs . '>' . $spanOpen . $label . $spanClose;
+            }, $html);
+        if (isset($clean['price_night'])) {
+            $night = $clean['price_night'][0]['value'];
+            $html = preg_replace_callback('/\bdata-label-night="([^"]*)"/',
+                function ($m) use ($night, $decimal) {
+                    return 'data-label-night="'
+                        . mover_replace_extra_label($m[1], 'night', $night, $decimal) . '"';
+                }, $html);
+        }
+    }
+    if (isset($changed['phone'])) {
+        [$oldPhone, $newPhone] = $changed['phone'];
+        // Видимият номер, tel:/sms: линковете и GPS съобщенията в
+        // data атрибути — не само схемата и meta описанията.
+        $html = str_replace(
+            ['tel:' . mover_phone_intl($oldPhone), 'sms:' . mover_phone_intl($oldPhone),
+             mover_phone_intl_spaced($oldPhone), mover_phone_intl($oldPhone), $oldPhone],
+            ['tel:' . mover_phone_intl($newPhone), 'sms:' . mover_phone_intl($newPhone),
+             mover_phone_intl_spaced($newPhone), mover_phone_intl($newPhone), $newPhone],
+            $html);
+    }
+    return $html;
+}
 function mover_propagate_shared($oldShared, $newShared) {
     $changed = [];
     foreach ($newShared as $key => $newVal) {
@@ -558,6 +898,7 @@ function mover_propagate_shared($oldShared, $newShared) {
                 return str_replace($changed['phone'][0], $changed['phone'][1], $m[0]);
             }, $new);
         }
+        $new = mover_sync_visible_prices($new, $changed);
         if (basename($htmlFile) === 'amp.html') {
             $new = mover_sync_amp($new, $changed, $priceKeys);
         }

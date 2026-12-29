@@ -149,6 +149,14 @@ if (is_file($pricesFile)) {
     if (is_array($pricesData['fields'] ?? null)) $oldShared = $pricesData['fields'];
 }
 
+// Старо копие без footer: допълваме го от текущия HTML, докато той
+// още показва оригиналния долен текст — иначе restore на това копие
+// няма откъде да върне футъра. Същото за текущия JSON.
+if ($page !== 'calculator' && $page !== 'prices') {
+    mover_seed_footer_backups($file, __DIR__ . '/../' . $page . '.html', true);
+    mover_seed_band_mins($file, __DIR__ . '/../' . $page . '.html', true);
+}
+
 // Резервно копие преди презапис; пазят се последните 10.
 if (is_file($file)) {
     copy($file, $file . '.bak.' . mover_backup_suffix());
