@@ -67,7 +67,16 @@ function mover_validate($page, $input) {
         return count($input) <= 64;
     }
     foreach (array_keys($input) as $k) {
-        if (!in_array($k, ['fields', 'hero', 'sections', 'footer'], true)) return false;
+        if (!in_array($k, ['fields', 'hero', 'sections', 'footer', 'bandMins'], true)) return false;
+    }
+    if (isset($input['bandMins'])) {
+        // Минимумите на лентите се пазят отделно от полето (виж
+        // mover_seed_band_mins); сървърът ги презаписва със своите.
+        if (!is_array($input['bandMins']) || count($input['bandMins']) > 16) return false;
+        foreach ($input['bandMins'] as $k => $v) {
+            if (!preg_match('/^price_[a-z0-9_]+$/', (string) $k)) return false;
+            if (!is_numeric($v) || $v <= 0 || $v > 2000) return false;
+        }
     }
     if (isset($input['fields'])) {
         if (!is_array($input['fields']) || count($input['fields']) > 200) return false;
@@ -217,6 +226,29 @@ if ($page !== 'calculator') {
         }
     }
     $input['footer'] = ['text' => $footerText];
+}
+
+// bandMins: минимумите на лентите живеят отделно от полето, за да
+// пази полето/клетката оригиналния формат. Старите (от допълването
+// преди записа) са за разпространението на старите стойности; новите
+// следват полето, ако собственикът е записал минимум в него.
+$oldBandMins = [];
+if ($page !== 'calculator' && $page !== 'prices') {
+    $existing = is_file($file) ? json_decode((string) file_get_contents($file), true) : null;
+    $bandMins = is_array($existing['bandMins'] ?? null) ? $existing['bandMins'] : [];
+    $oldBandMins = $bandMins;
+    foreach (($input['fields'] ?? []) as $k => $v) {
+        if (!is_string($v)) continue;
+        $numbers = mover_canonical_price_numbers((string) $k, $v);
+        if ($numbers === null) continue;
+        foreach ($numbers as $n) {
+            if ($n['kind'] === 'min') $bandMins[$k] = $n['value'];
+        }
+    }
+    if ($bandMins) $input['bandMins'] = $bandMins;
+    else unset($input['bandMins']);
+} else {
+    unset($input['bandMins']);
 }
 
 // Атомарен запис: първо временен файл, после преименуване.
@@ -415,8 +447,13 @@ if ($newShared && $page === 'prices') {
 // Цени/телефон: статичните копия (схема, AMP, llms) следват записа.
 // При неуспешен запис на prices.json не разпространяваме: старите
 // стойности остават навсякъде и повторен „Запази всичко“ довършва.
+// Разпространението вижда минимума от bandMins, дори когато полето
+// носи само ставка — иначе бележките/опциите/llms опашката не следват
+// върнат или сменен минимум. prices.json остава с оригиналния формат.
 $propagated = ($pricesOk && $newShared)
-    ? mover_propagate_shared($oldShared, $mergedShared) : [];
+    ? mover_propagate_shared(
+        mover_effective_shared($oldShared, $oldBandMins),
+        mover_effective_shared($mergedShared, $input['bandMins'] ?? [])) : [];
 
 flock($lockHandle, LOCK_UN);
 fclose($lockHandle);

@@ -129,6 +129,22 @@
     });
   }
 
+  // Комбинирана клетка „1,50 €/км · мин. 70 €“, а полето в prices.json
+  // носи само ставката: сменя се само числото на ставката, минимумът
+  // в клетката остава (сменя се само ако полето носи нов минимум).
+  function replaceNumbersSkipMin(text, newValues) {
+    var existing = parseNumbers(text);
+    if (existing.length !== newValues.length + 1) return null;
+    var minIdx = -1;
+    existing.forEach(function (n, i) { if (n.kind === 'min') minIdx = i; });
+    if (minIdx === -1) return null;
+    var i = 0, idx = 0;
+    return String(text).replace(/-?\d+(?:[.,]\d+)?/g, function (token) {
+      if (idx++ === minIdx) return token;
+      return formatNumber(newValues[i++], token);
+    });
+  }
+
   function applyPhone(display) {
     var digits = normalizePhone(display);
     if (!digits) return;
@@ -232,6 +248,11 @@
         el.dataset.rate = rate;
       } else {
         var next = replaceNumbers(el.textContent, values);
+        if (next === null) {
+          // Лендинг клетка ставка+минимум, поле само със ставка.
+          next = replaceNumbersSkipMin(el.textContent,
+            nonMin.map(function (n) { return n.value; }));
+        }
         if (next !== null) el.textContent = next;
       }
     });
@@ -284,6 +305,7 @@
           .map(function (n) { return n.value; });
       }
       var nextFaq = replaceNumbers(el.textContent, vals);
+      if (nextFaq === null) nextFaq = replaceNumbersSkipMin(el.textContent, vals);
       if (nextFaq !== null) el.textContent = nextFaq;
     });
     document.querySelectorAll('[data-faq-example]').forEach(function (el) {

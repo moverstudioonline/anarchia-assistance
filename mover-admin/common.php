@@ -103,28 +103,68 @@ function mover_seed_footer_backups($file, $htmlFile, $includeBackups = true) {
 // Минимумът на лентата („мин. 70 €“) живее само в бележката до цената,
 // не в полето. Ако запис смени минимума, старото копие без минимум
 // няма откъде да върне стария. Затова при запис (и за текущия JSON при
-// restore, който става копие) минимумът от текущия HTML се допълва в
-// полето на копията, както футърът по-горе.
-function mover_seed_band_mins_in_file($jsonFile, $mins) {
+// restore, който става копие) минимумът от текущия HTML се пази
+// ОТДЕЛНО в bandMins, не се долепва към полето: полето и клетката на
+// страницата пазят оригиналния си формат („1,50 €/км“ без „, мин.“),
+// а restore ползва bandMins само за разпространението към бележките,
+// опциите, схемата и llms.
+function mover_seed_band_mins_in_file($jsonFile, $mins, $html = '') {
     if (!$mins || !is_file($jsonFile)) return false;
     $data = json_decode((string) file_get_contents($jsonFile), true);
     if (!is_array($data) || !is_array($data['fields'] ?? null)) return false;
+    if (!is_array($data['bandMins'] ?? null)) $data['bandMins'] = [];
     $changed = false;
     foreach ($mins as $key => $min) {
         $value = $data['fields'][$key] ?? null;
         if (!is_string($value)) continue;
         $numbers = mover_canonical_price_numbers($key, $value);
-        if ($numbers === null || count($numbers) !== 1) continue;
-        $minText = floor($min) == $min ? (string) (int) $min
-            : number_format($min, 2, ',', '');
-        $seeded = trim($value) . ', мин. ' . $minText . ' €';
-        if (mover_price_error($key, $seeded) !== '') continue;
-        $data['fields'][$key] = $seeded;
-        $changed = true;
+        if ($numbers === null) continue;
+        if (count($numbers) === 2) {
+            // Полето носи минимум. Ако клетката на страницата няма
+            // „мин.“, този суфикс е долепен от старото допълване, не
+            // от собственика — маха се от полето и отива в bandMins,
+            // за да не се появи „, мин.“ в клетката след restore.
+            $fieldMin = null;
+            foreach ($numbers as $n) if ($n['kind'] === 'min') $fieldMin = $n['value'];
+            $cellHasMin = true;
+            if ($html !== '' && preg_match('/<([a-z0-9]+)[^>]*data-mover-field="'
+                    . preg_quote($key, '/') . '"[^>]*>([^<]*)<\/\1>/', $html, $cm)) {
+                $cellHasMin = (bool) preg_match('/(?:минимум|мин|min)\.?/iu', $cm[2]);
+            }
+            if (!$cellHasMin && preg_match('/^(.*?)[,\s·]*(?:минимум|мин\.?)\s*[\d.,]+\s*€\s*$/iu', $value, $sm)) {
+                $data['fields'][$key] = trim($sm[1]);
+                $changed = true;
+            }
+            if ($fieldMin !== null && ($data['bandMins'][$key] ?? null) !== $fieldMin) {
+                $data['bandMins'][$key] = $fieldMin;
+                $changed = true;
+            }
+            continue;
+        }
+        if (count($numbers) !== 1) continue;
+        if (!isset($data['bandMins'][$key])) {
+            $data['bandMins'][$key] = $min;
+            $changed = true;
+        }
     }
     if (!$changed) return false;
     $json = json_encode($data, JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
     return $json !== false && mover_write_file_atomic($jsonFile, $json);
+}
+// Стойности само за разпространение: лента без минимум в полето
+// получава минимума от bandMins, за да се обновят бележките, опциите,
+// схемата и llms опашката. Записаното поле/prices.json не се пипат.
+function mover_effective_shared($shared, $bandMins) {
+    if (!is_array($bandMins) || !$bandMins) return $shared;
+    foreach ($bandMins as $key => $min) {
+        if (!isset($shared[$key]) || !is_string($shared[$key]) || !is_numeric($min)) continue;
+        $numbers = mover_canonical_price_numbers($key, $shared[$key]);
+        if ($numbers === null || count($numbers) !== 1) continue;
+        $minText = floor($min) == $min ? (string) (int) $min
+            : number_format((float) $min, 2, ',', '');
+        $shared[$key] = trim($shared[$key]) . ', мин. ' . $minText . ' €';
+    }
+    return $shared;
 }
 function mover_seed_band_mins($file, $htmlFile, $includeBackups = true) {
     if (!is_file($htmlFile)) return;
@@ -144,10 +184,10 @@ function mover_seed_band_mins($file, $htmlFile, $includeBackups = true) {
         foreach ($ms as $m) if (!isset($mins[$m[2]])) $mins[$m[2]] = (float) $m[1];
     }
     if (!$mins) return;
-    mover_seed_band_mins_in_file($file, $mins);
+    mover_seed_band_mins_in_file($file, $mins, $html);
     if ($includeBackups) {
         foreach (glob($file . '.bak.*') ?: [] as $bak) {
-            mover_seed_band_mins_in_file($bak, $mins);
+            mover_seed_band_mins_in_file($bak, $mins, $html);
         }
     }
 }
@@ -389,6 +429,9 @@ function mover_sync_amp($html, $changed, $priceKeys) {
                 $values = $nonMin;
             }
             $next = mover_replace_visible_numbers($inner, $values, $decimal);
+            if ($next === null) {
+                $next = mover_replace_visible_skip_min($inner, $nonMin, $decimal);
+            }
             $price = $next === null ? $m[2] : mover_esc($next);
             $note = $m[5];
             foreach ($numbers as $n) {
@@ -454,7 +497,7 @@ function mover_llms_price_span($text) {
     // Опашката „, минимум 70 €“ при лентите не е част от полето в
     // prices.json: пази се, освен ако новата стойност носи свой минимум.
     if (preg_match('~' . $price . '(\s*,\s*(?:минимум|мин\.?)\s*' . $component
-            . '|\s+(?:минимум|мин\.?)\s*' . $component . ')?~iu',
+            . '|\s+\(?\s*(?:минимум|мин\.?)\s*' . $component . '\s*\)?)?~iu',
             $text, $m, PREG_OFFSET_CAPTURE)) {
         $start = $m[0][1];
         $end = $start + strlen($m[0][0]);
@@ -559,8 +602,27 @@ function mover_sync_llms($text, $changed, $oldShared = []) {
             }
             if ($span === null) continue;
             [$start, $end, $minTail] = $span;
-            // Минимумът в опашката се пази, ако новата стойност няма свой.
-            if ($minTail !== null && !preg_match('/(?:минимум|мин\.?)/iu', $newVal)) {
+            // Форматът на реда се пази: опашката „, минимум 70 €“ остава
+            // със същите думи, сменя се само числото ѝ; ако редът няма
+            // опашка, минимумът от полето не се долепва към реда.
+            $newNumbers = mover_canonical_price_numbers($key, $newVal);
+            $newMin = null;
+            if ($newNumbers !== null) {
+                foreach ($newNumbers as $n) if ($n['kind'] === 'min') $newMin = $n['value'];
+            }
+            if ($newMin !== null) {
+                $ratePart = preg_replace('/[,\s·(]*(?:минимум|мин\.?)\s*[\d.,]+\s*(?:€|EUR|евро)?\s*\)?\s*$/iu', '', $newVal);
+                $ratePart = preg_replace('/^\s*(?:минимум|мин\.?)\s*[\d.,]+\s*(?:€|EUR|евро)?\s*[,\s·]*/iu', '', (string) $ratePart);
+                $newVal = trim((string) $ratePart);
+                if ($minTail !== null) {
+                    $tail = substr($line, $minTail[0], $minTail[1] - $minTail[0]);
+                    $tail = preg_replace_callback('/\d+(?:[.,]\d+)?/',
+                        function ($tm) use ($newMin) {
+                            return mover_format_like($tm[0], $newMin);
+                        }, $tail, 1);
+                    $newVal .= $tail;
+                }
+            } elseif ($minTail !== null) {
                 $end = $minTail[0];
             }
             foreach ($edits as $edit) {
@@ -691,6 +753,25 @@ function mover_replace_visible_numbers($text, $values, $decimal) {
         return mover_format_visible_number($values[$i++], $m[0], $decimal);
     }, $text);
 }
+// Комбинирана клетка „1,50 €/км · мин. 70 €“, а полето носи само
+// ставката: сменя се само числото на ставката, минимумът в клетката
+// остава какъвто е (той се сменя само ако полето носи нов минимум).
+function mover_replace_visible_skip_min($text, $values, $decimal) {
+    if (!preg_match_all('/-?\d+(?:[.,]\d+)?/', $text, $tokens, PREG_OFFSET_CAPTURE)) return null;
+    if (count($tokens[0]) !== count($values) + 1) return null;
+    $minIdx = null;
+    foreach ($tokens[0] as $i => [$token, $pos]) {
+        $before = substr($text, max(0, $pos - 12), min(12, $pos));
+        if (preg_match('/(?:минимум|мин|min)\.?\s*€?\s*$/iu', $before)) { $minIdx = $i; break; }
+    }
+    if ($minIdx === null) return null;
+    $i = 0; $idx = 0;
+    return preg_replace_callback('/-?\d+(?:[.,]\d+)?/',
+        function ($m) use (&$i, &$idx, $values, $decimal, $minIdx) {
+            if ($idx++ === $minIdx) return $m[0];
+            return mover_format_visible_number($values[$i++], $m[0], $decimal);
+        }, $text);
+}
 function mover_replace_extra_label($text, $calcKey, $value, $decimal) {
     $formatted = mover_format_visible_number($value, floor($value) != $value ? '1.50' : '70', $decimal);
     if ($calcKey === 'night') {
@@ -715,13 +796,16 @@ function mover_sync_visible_prices($html, $changed) {
         if ($parsed !== null) $clean[$key] = $parsed;
     }
     if ($clean) {
-        // Ценови клетки и опции на калкулатора. Клетки с data-mover-field
-        // са на страница с панел и вече са прегенерирани точно от полето.
+        // Ценови клетки и опции на калкулатора. Клетките с
+        // data-mover-field също се синхронизират: прегенерирането пипа
+        // само страницата на записа, а таблицата на българския
+        // калкулатор (data-mover-field + data-price-key) иначе остава
+        // със старата ставка в статичния HTML при запис от началната.
         $html = preg_replace_callback(
             '/<([a-z0-9]+)([^>]*\bdata-price-key="(price_[a-z0-9_]+)"[^>]*)>([^<]*)<\/\1>/',
             function ($m) use ($clean, $decimal) {
                 [$all, $tag, $attrs, $key, $inner] = $m;
-                if (!isset($clean[$key]) || strpos($attrs, 'data-mover-field=') !== false) return $all;
+                if (!isset($clean[$key])) return $all;
                 $numbers = $clean[$key];
                 $values = array_column($numbers, 'value');
                 if ($tag === 'option') {
@@ -755,6 +839,10 @@ function mover_sync_visible_prices($html, $changed) {
                     $values = $nonMin;
                 }
                 $next = mover_replace_visible_numbers($inner, $values, $decimal);
+                if ($next === null) {
+                    // Лендинг клетка ставка+минимум, поле само със ставка.
+                    $next = mover_replace_visible_skip_min($inner, $nonMin, $decimal);
+                }
                 return $next === null ? $all : '<' . $tag . $attrs . '>' . $next . '</' . $tag . '>';
             }, $html);
         // Бележки „мин. X €“ (лендинг клетката носи и двете и е готова).
@@ -783,6 +871,9 @@ function mover_sync_visible_prices($html, $changed) {
                     foreach ($clean[$key] as $n) if ($n['kind'] !== 'min') $values[] = $n['value'];
                 }
                 $next = mover_replace_visible_numbers($inner, $values, $decimal);
+                if ($next === null) {
+                    $next = mover_replace_visible_skip_min($inner, $values, $decimal);
+                }
                 return $next === null ? $all : '<' . $tag . $attrs . '>' . $next . '</' . $tag . '>';
             }, $html);
         // ЧЗВ пример с изчисление: формулата се преизчислява.

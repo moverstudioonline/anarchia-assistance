@@ -110,6 +110,15 @@ if ($page !== 'calculator' && $page !== 'prices') {
     mover_seed_footer_backups($file, __DIR__ . '/../' . $page . '.html', false);
     mover_seed_band_mins($file, __DIR__ . '/../' . $page . '.html', false);
 }
+// Минимумите преди връщането (текущият JSON след допълването) — за
+// разпространението на старите стойности, ако полето е само ставка.
+$currentBandMins = [];
+if (is_file($file)) {
+    $currentContent = json_decode((string) file_get_contents($file), true);
+    if (is_array($currentContent['bandMins'] ?? null)) {
+        $currentBandMins = $currentContent['bandMins'];
+    }
+}
 $restored = mover_restore_file($file, $version);
 
 // Тарифите на калкулатора живеят в отделен файл (calculator.json),
@@ -288,7 +297,14 @@ if ($newShared && $page !== 'prices') {
     } else {
         @unlink($tmpPrices);
     }
-    $propagated = mover_propagate_shared($oldShared, $merged);
+    // Минимумът от възстановения bandMins влиза само в
+    // разпространението (бележки, опции, схема, llms опашка);
+    // полето, клетката и prices.json пазят оригиналния формат.
+    $restoredBandMins = is_array($restoredContent['bandMins'] ?? null)
+        ? $restoredContent['bandMins'] : [];
+    $propagated = mover_propagate_shared(
+        mover_effective_shared($oldShared, $currentBandMins),
+        mover_effective_shared($merged, $restoredBandMins));
 } elseif ($page === 'prices' && $newShared) {
     $propagated = mover_propagate_shared($oldShared, array_merge($oldShared, $newShared));
 }
