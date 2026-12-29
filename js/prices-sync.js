@@ -73,7 +73,18 @@
         ];
       } else return null;
     } else if (isMixed) {
-      if (hasMin || numbers.length > 2) return null;
+      // Точна форма като в панела: ток/гума са сума + ставка (две
+      // числа), горивото е само ставка (едно число). Голо „.5“ за
+      // ток/гума се пропуска и остава статичният надпис. Видовете се
+      // слагат по мястото, за да важи подът 0,50 €/км и за голо
+      // второ число („30 + 0,01“); обърнат ред се отказва.
+      var expectedMixed = key === 'price_fuel' ? 1 : 2;
+      if (hasMin || numbers.length !== expectedMixed) return null;
+      if (expectedMixed === 2 && numbers[0].kind === 'perKm') return null;
+      canonical = expectedMixed === 2
+        ? [{ value: numbers[0].value, kind: 'fixed' },
+           { value: numbers[1].value, kind: 'perKm' }]
+        : [{ value: numbers[0].value, kind: 'perKm' }];
     } else {
       if (hasMin || numbers.length !== 1) return null;
       if (key === 'price_night') canonical = [{ value: numbers[0].value, kind: 'percent' }];

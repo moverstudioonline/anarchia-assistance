@@ -142,6 +142,23 @@ function moverPriceError(key, value, oldValue) {
     if (isBand && numbers.length === 2 && !hasMinMarker) {
         return 'Пиши първо цената на километър, после минимума: 1,50 €/км, мин. 70 €.';
     }
+    // Смесените полета имат точна форма: ток и гума са фиксирана сума +
+    // ставка („30 € + 1,50 €/км“), горивото е само ставка към цената на
+    // горивото. Голо число („.5“, „0,5“, „5“) в ток/гума не е нито
+    // сумата, нито ставката — без тази проверка то минаваше като
+    // обикновена сума и надписът ставаше само „.5“. Обърнатият ред
+    // („1,50 €/км + 30 €“) също се отказва, иначе шаблонът слага
+    // числата на грешните места.
+    if (isMixed) {
+        const example = key === 'price_jump' ? '30 € + 1,50 €/км'
+            : key === 'price_tire' ? '30 €/бр + 1,50 €/км'
+            : 'цената на горивото + 1,50 €/км';
+        const expectedNumbers = key === 'price_fuel' ? 1 : 2;
+        if (numbers.length !== expectedNumbers
+                || (expectedNumbers === 2 && numbers[0].kind === 'perKm')) {
+            return 'Пиши цялата цена, например „' + example + '“.';
+        }
+    }
     const checkCeilings = (items) => {
         for (const item of items) {
             if (!(item.value > 0)) return 'Цената трябва да е по-голяма от нула.';
@@ -338,8 +355,14 @@ function renderFields(fields) {
     document.querySelectorAll('[data-mover-field]').forEach(el => {
         const key = el.dataset.moverField;
         if (fields[key]) {
+            const staticText = el.textContent.replace('✏️', '').trim();
+            // Невалидна цена от JSON (напр. голо „.5“ за ток в
+            // prices.json) не презаписва статичния HTML — посетителят
+            // вижда последната вярна цена, не суровата грешна стойност.
+            if (key.startsWith('price_')
+                    && moverPriceError(key, fields[key], staticText)) return;
             const value = key.startsWith('price_')
-                ? moverNormalizePrice(key, fields[key], el.textContent.replace('✏️', '').trim())
+                ? moverNormalizePrice(key, fields[key], staticText)
                 : fields[key];
             el.textContent = value;
             moverSyncFieldSideEffects(key, value);
