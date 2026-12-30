@@ -129,7 +129,8 @@ body.mover-edit-active::before {
 }
 
 .mover-modal-content {
-  margin: auto;
+  margin: 0 !important;
+  box-sizing: border-box;
   background: white;
   border-radius: 12px;
   padding: 32px;
