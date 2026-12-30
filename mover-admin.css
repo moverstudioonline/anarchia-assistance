@@ -111,8 +111,14 @@ body.mover-edit-active::before {
 
 /* EDIT MODAL */
 .mover-modal {
-  position: fixed;
-  inset: 0;
+  position: fixed !important;
+  inset: 0 !important;
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  margin: 0;
+  padding: 16px;
+  box-sizing: border-box;
   background: rgba(0,0,0,0.7);
   backdrop-filter: blur(4px);
   display: flex;
@@ -123,6 +129,7 @@ body.mover-edit-active::before {
 }
 
 .mover-modal-content {
+  margin: auto;
   background: white;
   border-radius: 12px;
   padding: 32px;
