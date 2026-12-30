@@ -2,6 +2,16 @@
 # Споделен хостинг (Apache/LiteSpeed). Безвреден за GitHub Pages preview.
 
 RewriteEngine On
+RewriteRule ^amp\.html$ / [R=301,L]
+AddCharset UTF-8 .js
+<IfModule mod_mime.c>
+AddType "application/javascript; charset=UTF-8" .js
+</IfModule>
+<IfModule mod_headers.c>
+<FilesMatch "\.js$">
+Header set Content-Type "application/javascript; charset=UTF-8"
+</FilesMatch>
+</IfModule>
 
 # Старият недовършен сайт беше в /i3/ — всичко оттам отива в корена.
 RewriteRule ^i3(/.*)?$ / [R=301,L]

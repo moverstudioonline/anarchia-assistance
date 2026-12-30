@@ -13,14 +13,8 @@ const MOVER_BASE = (() => {
 })();
 
 let currentEditingElement = null;
-// Публично демо без парола (#admin-demo) има само сайтът на MOVER Studio:
-// включва се изрично с data-demo="on" на script тага. Клиентските сайтове
-// нямат демо — #admin-demo при тях не прави нищо. Истинският вход е
-// #admin с парола.
-const MOVER_DEMO_ENABLED = document.currentScript?.dataset?.demo === 'on';
-let isDemoMode = MOVER_DEMO_ENABLED && window.location.hash === '#admin-demo';
-let isAdmin = window.location.hash === '#admin' || isDemoMode;
-const MOVER_DEMO_KEY = 'mover_demo_content';
+// Входът в панела е само с #admin и парола.
+let isAdmin = window.location.hash === '#admin';
 
 // ---------- Зареждане на съдържанието ----------
 // Всяка страница пази съдържанието си в свой JSON файл:
@@ -987,14 +981,6 @@ function openTariffsModal() {
             error.style.display = 'block';
             return;
         }
-        if (isDemoMode) {
-            moverTariffs = clean;
-            renderTariffs();
-            moverDemoPersist();
-            modal.remove();
-            showToast('✅ Тарифите важат само при теб — в демото нищо не се записва на сървъра.', 'success');
-            return;
-        }
         try {
             const res = await fetch('mover-admin/save.php?page=calculator', {
                 method: 'POST',
@@ -1109,7 +1095,6 @@ function showLoginModal(message) {
 
 function enableEditMode() {
     document.body.classList.add('mover-edit-active');
-    if (isDemoMode) injectDemoBanner();
     document.querySelectorAll('#cookie-consent, .cookie-consent, #cookie-banner, .cookie-banner, #cookieConsent, .cookieConsent').forEach(el => el.remove());
     injectGlobalSaveButton();
 
@@ -1138,9 +1123,7 @@ function enableEditMode() {
     });
     document.querySelectorAll('.mover-section').forEach(wrapSectionControls);
     injectAddSectionButtons();
-    showToast(isDemoMode
-        ? 'Публично демо без парола. Пробвай свободно — промените се виждат само при теб.'
-        : 'Режим на редакция. Промените се пазят с „Запази всичко“.', 'success');
+    showToast('Режим на редакция. Промените се пазят с „Запази всичко“.', 'success');
 }
 
 function injectHeroLockBadges() {
@@ -1507,24 +1490,73 @@ function addSection(type) {
 
 // ---------- Запис ----------
 
+function showConfirmModal(title, message, confirmText) {
+  return new Promise(resolve => {
+    document.getElementById('mover-confirm-modal')?.remove();
+    const modal = document.createElement('div');
+    modal.className = 'mover-modal';
+    modal.id = 'mover-confirm-modal';
+    const content = document.createElement('div');
+    content.className = 'mover-modal-content';
+    const heading = document.createElement('h2');
+    heading.textContent = title;
+    const text = document.createElement('p');
+    text.textContent = message;
+    const buttons = document.createElement('div');
+    buttons.className = 'mover-modal-buttons';
+    const okButton = document.createElement('button');
+    okButton.type = 'button';
+    okButton.className = 'mover-btn-save';
+    okButton.textContent = confirmText;
+    const cancelButton = document.createElement('button');
+    cancelButton.type = 'button';
+    cancelButton.className = 'mover-btn-cancel';
+    cancelButton.textContent = 'Не, върни се';
+    const done = value => { document.removeEventListener('keydown', onKey, true); modal.remove(); resolve(value); };
+    const onKey = event => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); done(false); } };
+    okButton.addEventListener('click', () => done(true));
+    cancelButton.addEventListener('click', () => done(false));
+    modal.addEventListener('click', event => { if (event.target === modal) done(false); });
+    document.addEventListener('keydown', onKey, true);
+    buttons.append(okButton, cancelButton);
+    content.append(heading, text, buttons);
+    modal.appendChild(content);
+    document.body.appendChild(modal);
+    cancelButton.focus();
+  });
+}
+
+async function cancelChanges() {
+  if (!(await showConfirmModal('Отказ от промените', 'Да се откажат ли всички незапазени промени? Страницата ще се презареди в последното запазено състояние.', 'Да, откажи промените'))) return;
+  window.location.reload();
+}
+
+async function logoutAdmin() {
+  if (!(await showConfirmModal('Изход от админ панела', 'Незапазените промени няма да бъдат запазени.', 'Да, излез'))) return;
+  try {
+    await fetch(MOVER_BASE + 'mover-admin/auth.php', { method: 'POST', headers: { 'Content-Type': 'application/json' }, credentials: 'same-origin', body: JSON.stringify({ action: 'logout' }) });
+  } catch (e) { /* Сесията се затваря и при мрежова грешка чрез презареждане без #admin. */ }
+  window.location.replace(window.location.pathname + window.location.search);
+}
+
 function injectGlobalSaveButton() {
     const container = document.createElement('div');
     container.id = 'mover-admin-controls';
     const hasCalculator = document.querySelector('[data-mover-calculator]');
-    container.innerHTML = isDemoMode ? `
-        ${hasCalculator ? '<button id="mover-tariffs">🧮 Тарифи на калкулатора</button>' : ''}
-        <button id="mover-demo-reset">↩️ Върни демото в началото</button>
-        <button id="mover-global-save">💾 Запази (само при теб)</button>` : `
+    container.innerHTML = `
         ${hasCalculator ? '<button id="mover-tariffs">🧮 Тарифи на калкулатора</button>' : ''}
         <button id="mover-restore">🕘 Предишни версии</button>
         <button id="mover-change-password">🔑 Смени парола</button>
+        <button id="mover-cancel-changes">↩️ Отказ от промените</button>
+        <button id="mover-logout">🚪 Изход</button>
         <button id="mover-global-save">💾 Запази всичко</button>`;
     document.body.appendChild(container);
     document.getElementById('mover-tariffs')?.addEventListener('click', openTariffsModal);
-    document.getElementById('mover-global-save').addEventListener('click', saveAllContent);
+    document.getElementById('mover-cancel-changes')?.addEventListener('click', cancelChanges);
+  document.getElementById('mover-logout')?.addEventListener('click', logoutAdmin);
+  document.getElementById('mover-global-save').addEventListener('click', saveAllContent);
     document.getElementById('mover-change-password')?.addEventListener('click', changePassword);
     document.getElementById('mover-restore')?.addEventListener('click', restorePrevious);
-    document.getElementById('mover-demo-reset')?.addEventListener('click', moverDemoReset);
 }
 
 
@@ -1594,7 +1626,6 @@ function collectAllContent() {
 }
 
 function changePassword() {
-    if (isDemoMode) { showToast('В демото няма парола. На твоя сайт панелът е с парола.', 'info'); return; }
     document.querySelector('.mover-modal')?.remove();
     const modal = document.createElement('div');
     modal.className = 'mover-modal';
@@ -1644,7 +1675,6 @@ function changePassword() {
 }
 
 async function restorePrevious() {
-    if (isDemoMode) { moverDemoReset(); return; }
     let versions;
     try {
         const res = await fetch('mover-admin/restore.php', { cache: 'no-store' });
@@ -1724,11 +1754,6 @@ async function saveAllContent() {
         showToast('Има невалидна цена („' + badPrice + '“) — поправи я преди запис.', 'error');
         return;
     }
-    if (isDemoMode) {
-        moverDemoPersist();
-        showToast('Запазено в демото. Бутонът „Върни демото в началото“ възстановява оригинала.', 'success');
-        return;
-    }
     const saveBtn = document.getElementById('mover-global-save');
     const original = saveBtn.textContent;
     saveBtn.textContent = '⏳ Запазване...';
@@ -1798,27 +1823,6 @@ function moverFormatSize(bytes) {
     return Math.max(1, Math.round(bytes / 1024)) + ' KB';
 }
 
-// В демото снимката не се качва; размерът след конверсия се смята
-// в браузъра (canvas -> WebP, макс 1600 px), както прави сървърът.
-function moverEstimateWebpSize(file) {
-    return new Promise(resolve => {
-        const url = URL.createObjectURL(file);
-        const img = new Image();
-        img.onload = () => {
-            try {
-                const scale = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
-                const canvas = document.createElement('canvas');
-                canvas.width = Math.max(1, Math.round(img.naturalWidth * scale));
-                canvas.height = Math.max(1, Math.round(img.naturalHeight * scale));
-                canvas.getContext('2d').drawImage(img, 0, 0, canvas.width, canvas.height);
-                canvas.toBlob(blob => { URL.revokeObjectURL(url); resolve(blob ? blob.size : null); }, 'image/webp', 0.82);
-            } catch (e) { URL.revokeObjectURL(url); resolve(null); }
-        };
-        img.onerror = () => { URL.revokeObjectURL(url); resolve(null); };
-        img.src = url;
-    });
-}
-
 async function moverHandleImageUpload(inputElement) {
     const file = inputElement.files[0];
     if (!file) return;
@@ -1827,15 +1831,6 @@ async function moverHandleImageUpload(inputElement) {
     const reader = new FileReader();
     reader.onload = () => { img.src = reader.result; };
     reader.readAsDataURL(file);
-
-    if (isDemoMode) {
-        uploadDiv.classList.add('has-image');
-        const after = await moverEstimateWebpSize(file);
-        showToast(after
-            ? `Снимката се вижда само при теб — в демото не се качва на сървъра. Размер: ${moverFormatSize(file.size)} → около ${moverFormatSize(after)} WebP.`
-            : 'Снимката се вижда само при теб — в демото не се качва на сървъра.', 'info');
-        return;
-    }
 
     try {
         const formData = new FormData();
@@ -1866,96 +1861,18 @@ function showToast(message, type = 'info') {
     setTimeout(() => toast.remove(), type === 'error' ? 6000 : 3500);
 }
 
-// ---------- Публично демо (#admin-demo) ----------
-
-function injectDemoBanner() {
-    if (document.getElementById('mover-demo-banner')) return;
-    const banner = document.createElement('div');
-    banner.id = 'mover-demo-banner';
-    const text = document.createElement('span');
-    text.textContent = 'Публично демо: промените се виждат само при теб и не се записват на сървъра. На твоя сайт панелът е с парола и промените се запазват истински.';
-    const close = document.createElement('button');
-    close.type = 'button';
-    close.className = 'mover-demo-banner-close';
-    close.textContent = '×';
-    close.title = 'Затвори';
-    close.setAttribute('aria-label', 'Затвори надписа за демото');
-    close.onclick = () => banner.remove();
-    banner.append(text, close);
-    document.body.appendChild(banner);
-}
-
-function moverDemoPersist() {
-    try {
-        const content = collectAllContent();
-        const shared = {};
-        Object.entries(content.fields || {}).forEach(([k, v]) => {
-            if (MOVER_SHARED_KEY.test(k)) shared[k] = v;
-        });
-        sessionStorage.setItem(MOVER_DEMO_KEY, JSON.stringify({
-            content,
-            shared: moverValidSharedFields(shared),
-            tariffs: { ...moverTariffs }
-        }));
-    } catch (e) { /* sessionStorage може да е недостъпен — промените остават на екрана */ }
-}
-
-function moverDemoRestore() {
-    try {
-        const raw = sessionStorage.getItem(MOVER_DEMO_KEY);
-        if (!raw) return false;
-        const saved = JSON.parse(raw);
-        if (saved.content) {
-            renderHero(saved.content.hero);
-            renderFields(saved.content.fields);
-            renderSections(saved.content.sections || []);
-            renderFooter(saved.content.footer);
-        }
-        // Споделените цени от демото важат и на другата страница.
-        if (moverSharedPricesEnabled && saved.shared) {
-            renderFields(moverValidSharedFields(saved.shared));
-        }
-        if (saved.tariffs) {
-            moverTariffs = moverSanitizeTariffs(saved.tariffs);
-            renderTariffs();
-        }
-        return true;
-    } catch (e) { return false; }
-}
-
-function moverDemoReset() {
-    try { sessionStorage.removeItem(MOVER_DEMO_KEY); } catch (e) {}
-    window.location.reload();
-}
-
 // ---------- Старт ----------
 
 let adminStarted = false;
 
 document.addEventListener('DOMContentLoaded', async () => {
     window.MoverCalculator.ready = loadCalculatorTariffs();
-    if (isDemoMode) {
-        adminStarted = true;
-        await Promise.all([loadContent(), window.MoverCalculator.ready]);
-        moverDemoRestore();
-        enableEditMode();
-    } else if (isAdmin) { adminStarted = true; adminLogin(); }
+    if (isAdmin) { adminStarted = true; adminLogin(); }
     else loadContent();
 });
 
 // Ако #admin се добави след зареждането (без рефреш), пак искаме парола.
-// #admin-demo след зареждане презарежда страницата в пробен режим.
 window.addEventListener('hashchange', () => {
-    // Смяна на режима след зареждане: презареждането дава чисто състояние
-    // (демо -> #admin показва входа с парола, #admin -> демо влиза в проба).
-    if (MOVER_DEMO_ENABLED && window.location.hash === '#admin-demo' && !isDemoMode) {
-        window.location.reload();
-        return;
-    }
-    if (window.location.hash === '#admin' && isDemoMode) {
-        window.location.reload();
-        return;
-    }
     if (window.location.hash === '#admin' && !adminStarted) {
         adminStarted = true;
         adminLogin();

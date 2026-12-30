@@ -997,6 +997,27 @@ function mover_propagate_shared($oldShared, $newShared) {
             $updated[] = basename($htmlFile);
         }
     }
+    // Hero подзаглавията в content/*.json се зареждат върху статичния HTML,
+    // затова нощният процент там също се обновява (напр. „добавя 30%“).
+    if (isset($changed['price_night'])) {
+        $oldPct = preg_replace('/[^0-9.,]/', '', $changed['price_night'][0]);
+        $newPct = preg_replace('/[^0-9.,]/', '', $changed['price_night'][1]);
+        if ($oldPct !== '' && $newPct !== '' && $oldPct !== $newPct) {
+            foreach (glob($root . '/content/*.json') ?: [] as $jsonFile) {
+                $json = file_get_contents($jsonFile);
+                if ($json === false) continue;
+                $data = json_decode($json, true);
+                if (!is_array($data) || empty($data['hero']['subtitle']) || !is_string($data['hero']['subtitle'])) continue;
+                $sub = preg_replace('/(?<![0-9.,])' . preg_quote($oldPct, '/') . '(?=%)/', $newPct, $data['hero']['subtitle']);
+                if ($sub === $data['hero']['subtitle']) continue;
+                $data['hero']['subtitle'] = $sub;
+                $encoded = json_encode($data, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_PRETTY_PRINT);
+                if ($encoded !== false && mover_write_file_atomic($jsonFile, $encoded . "\n")) {
+                    $updated[] = 'content/' . basename($jsonFile);
+                }
+            }
+        }
+    }
     foreach (['llms.txt', 'llms-full.txt'] as $name) {
         $file = $root . '/' . $name;
         if (!is_file($file)) continue;
